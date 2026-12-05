@@ -248,6 +248,24 @@ class TestResidualFilamentHeating(unittest.TestCase):
 
         self.assertEqual(self.wrapper.filament_remaining_temp, 290)
 
+    def test_cancel_records_the_print_temp_before_heaters_go_off(self):
+        self.hh.heat_extruder(220)
+        self.hh.printer.lookup_object('print_stats').set_state('printing')
+        self.hh.run_gcode('MMU_PRINT_START')
+        self.hh.heat_extruder(290)
+
+        # A real cancel macro (client_macros.cfg, or the user's) turns the heaters off
+        original = self.mmu.wrap_gcode_command
+        def cancel_turns_heaters_off(command, *args, **kwargs):
+            if command.split()[0] == '__CANCEL_PRINT':
+                self.extruder.get_heater().set_temp(0.)
+            return original(command, *args, **kwargs)
+        with patch.object(self.mmu, 'wrap_gcode_command', side_effect=cancel_turns_heaters_off):
+            self.hh.run_gcode('CANCEL_PRINT')
+
+        self.assertEqual(self.extruder.get_heater().target_temp, 0.)
+        self.assertEqual(self.wrapper.filament_remaining_temp, 290)
+
     def start_print(self, temp=220):
         self.hh.heat_extruder(temp)
         self.hh.printer.lookup_object('print_stats').set_state('printing')

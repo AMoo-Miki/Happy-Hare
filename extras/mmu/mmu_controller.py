@@ -4772,6 +4772,9 @@ class MmuWrapperCancelPrintCommand(BaseCommand):
             self.mmu.log_debug("MMU CANCEL_PRINT wrapper called")
             self.mmu._clear_mmu_error_dialog()
             self.mmu._save_toolhead_position_and_park("cancel")
+            # Before the user's cancel macro turns the heaters off, else on_print_end sees a cold nozzle
+            if self.mmu.psm.is_in_print():
+                self.mmu.psm.record_nozzle_filament_temp()
             self.mmu.wrap_gcode_command("__CANCEL_PRINT", exception=None)
             self.mmu.psm.on_print_end("cancelled")
         else:

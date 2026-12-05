@@ -203,6 +203,18 @@ class MmuPrintStateMachine:
             self.mmu._adjust_espooler_assist()
 
 
+    def record_nozzle_filament_temp(self):
+        """
+        Save the current nozzle target as the temperature of the filament left in the nozzle, so the
+        next load can heat hot enough to expel it. Only meaningful while the heater is still on
+        """
+        heater = self.printer.lookup_object(self.mmu.mmu_unit().extruder_name()).get_heater()
+        wrapper = self.mmu.mmu_unit().extruder_wrapper
+        # Not after a failed load, because the previous filament is still in the nozzle
+        if heater.target_temp >= heater.min_extrude_temp and not wrapper.residual_heating_failed:
+            wrapper.set_filament_temp(heater.target_temp)
+
+
     def on_print_end(self, state="complete"):
         """
         If this is called automatically it will occur after the user's print ends.
@@ -220,11 +232,7 @@ class MmuPrintStateMachine:
 
             # Record what the print left in the nozzle. Missed if PRINT_END has already turned the heater off
             if was_printing:
-                heater = self.printer.lookup_object(self.mmu.mmu_unit().extruder_name()).get_heater()
-                wrapper = self.mmu.mmu_unit().extruder_wrapper
-                # Not after a failed load, because the previous filament is still in the nozzle
-                if heater.target_temp >= heater.min_extrude_temp and not wrapper.residual_heating_failed:
-                    wrapper.set_filament_temp(heater.target_temp)
+                self.record_nozzle_filament_temp()
 
             self.mmu.movequeue_wait()
             self.mmu._clear_saved_toolhead_position()
