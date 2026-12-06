@@ -340,17 +340,14 @@ class TestInstallSh(unittest.TestCase):
     def test_test_mode_paths_win_over_the_copied_kconfig(self):
         # A .mmu_config copied from a real install carries its paths. In test mode they must
         # not reach the build, or install.sh -t rewrites the live printer config
-        kconfig = self.write(self.root / ".mmu_config", "
-".join((
+        kconfig = self.write(self.root / ".mmu_config", "\n".join((
             'CONFIG_KLIPPER_HOME="~/klipper"',
             'CONFIG_KLIPPER_CONFIG_HOME="~/printer_data/config"',
             'CONFIG_MOONRAKER_HOME="~/moonraker"', "")))
         future = time.time() + 1000      # newer than every Kconfig source, so make never rebuilds it
         os.utime(kconfig, (future, future))
         extra = self.write(self.root / "extra.mk",
-                           "print_homes:
-	@echo $(KLIPPER_HOME) $(KLIPPER_CONFIG_HOME) $(MOONRAKER_HOME)
-")
+                           "print_homes:\n\t@echo $(KLIPPER_HOME) $(KLIPPER_CONFIG_HOME) $(MOONRAKER_HOME)\n")
 
         def homes(*args):
             return subprocess.run(
