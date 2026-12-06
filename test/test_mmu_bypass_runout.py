@@ -139,6 +139,28 @@ class TestBypassRunoutInPrint(BypassRunoutCase):
         self.assertEqual(self.mmu.saved_toolhead_operation, 'pause')
         self.assertFalse(self.mmu.filament_monitoring_enabled)
 
+    def test_a_brief_hall_dropout_does_not_pause(self):
+        # One noisy ADC report below hall_min_diameter used to read as a runout mid-print
+        self.load_bypass()
+        self.start_print()
+        self.hh.sensor('extruder').set(False)
+        self.hh.settle(0.2)
+        self.hh.sensor('extruder').set(True)
+        self.hh.settle(2.0)
+        self.assertFalse(self.mmu.is_mmu_paused(), 'a dropout shorter than hall_runout_debounce paused')
+        self.assertEqual(self.hh.errors, [])
+
+    def test_runout_waits_for_the_debounce(self):
+        self.load_bypass()
+        self.start_print()
+        self.hh.sensor('extruder').set(False)
+        self.hh.settle(0.2)
+        self.assertFalse(self.mmu.is_mmu_paused(), 'runout fired before hall_runout_debounce')
+        self.assertFalse(self.hh.sensor('extruder').sensor.runout_helper.filament_present,
+                         'the sensor state itself must not be delayed')
+        self.hh.settle(2.0)
+        self.assertTrue(self.mmu.is_mmu_paused(), 'a sustained runout did not pause')
+
     def test_pulling_an_idle_box_spool_does_not_pause_a_bypass_print(self):
         self.load_bypass()
         self.start_print()

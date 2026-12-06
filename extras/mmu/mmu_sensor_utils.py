@@ -127,6 +127,8 @@ class MmuRunoutHelper:
         self.runout_suspended = False
         self.button_handler_suspended = False
         self.events_suspended = False
+        self.runout_debounce = 0. # Seconds the filament must stay absent before a remove/runout event
+        self._absent_pending = False
         self._events_suspend_depth = 0
         self._events_suspended_from = None
 
@@ -196,9 +198,30 @@ class MmuRunoutHelper:
         if prev_filament_present == is_filament_present:
             return
 
+        # A debounced absence that recovers in time was noise: swallow both edges
+        if self._absent_pending and is_filament_present:
+            self._absent_pending = False
+            return
+
         # Don't handle too early or if disabled
         if not self.events_suspended and eventtime >= self.min_event_systime and self.sensor_enabled:
-            self._process_state_change(eventtime, is_filament_present)
+            if not is_filament_present and self.runout_debounce > 0.:
+                self._absent_pending = True
+                self.reactor.register_callback(lambda et: self._debounced_absent(eventtime),
+                                               self.reactor.monotonic() + self.runout_debounce)
+            else:
+                self._process_state_change(eventtime, is_filament_present)
+
+
+    def _debounced_absent(self, eventtime):
+        # Only a sensor still reading empty after 'runout_debounce' raises the remove/runout event.
+        # The state (filament_present) and any homing on this sensor were never delayed.
+        if not self._absent_pending:
+            return
+        self._absent_pending = False
+        if (not self.filament_present and not self.events_suspended
+                and eventtime >= self.min_event_systime and self.sensor_enabled):
+            self._process_state_change(eventtime, False)
 
 
     def _process_state_change(self, eventtime, is_filament_present):

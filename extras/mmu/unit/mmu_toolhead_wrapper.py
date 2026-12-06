@@ -194,6 +194,11 @@ class MmuHallEndstop(MmuVirtualEndstopSensor):
         self.sample_count = config.getint('hall_sample_count', 8, minval=1)
         self.report_time = config.getfloat('hall_report_time', 0.010, above=0.0)
 
+        # The diameter is decided per ADC report, so a single noisy report below the minimum
+        # would read as a runout. Only a sensor that stays empty this long raises the event;
+        # the sensor state and homing on it still react to every report.
+        self.runout_helper.runout_debounce = config.getfloat('hall_runout_debounce', 0.5, minval=0.)
+
         # Sensor configuration for diameter calculation
         self.pin1_name = pin1
         self.pin2_name = pin2
