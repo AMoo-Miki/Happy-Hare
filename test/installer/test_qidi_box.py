@@ -26,6 +26,31 @@ class TestQidiBoxProfile(unittest.TestCase):
             )
         cls.rendered = cfg.render(cls.profile)
 
+    def test_gate_lights_are_white_and_red_pwm_leds(self):
+        # QIDI's stock box_stepper: one [led] per gate with only a white and a red pin
+        hardware = self.rendered["config/base/mmu_hardware.cfg"]
+        for gate, (white, red) in enumerate((("PA1", "PA2"), ("PB4", "PB5"),
+                                             ("PA14", "PA15"), ("PC4", "PC5"))):
+            with self.subTest(gate=gate):
+                self.assertRegex(hardware, r"\[led unit0_gate%d\]\nwhite_pin: \w+:%s\nred_pin: \w+:%s\n"
+                                 % (gate, white, red))
+        self.assertNotIn("[neopixel", hardware)
+        self.assertRegex(hardware, r"exit_leds\s*: led:unit0_gate0 \(1\)\n\s+led:unit0_gate1 \(1\)")
+        self.assertRegex(hardware, r"color_mode\s*: red_white")
+
+    def test_every_gate_light_effect_is_defined(self):
+        # Each effect a state maps to must exist, or Happy Hare falls back to the static colour
+        hardware = self.rendered["config/base/mmu_hardware.cfg"]
+        used = set(re.findall(r"^effect_\w+\s*: (qbox_\w+)", hardware, re.M))
+        self.assertTrue(used)
+        for name in used:
+            with self.subTest(effect=name):
+                self.assertIn("[mmu_led_effect %s]" % name, hardware)
+
+    def test_gate_lights_render_only_for_the_box(self):
+        self.assertTrue(self.kconfig.is_enabled("MMU_HAS_LEDS"))
+        self.assertEqual(self.other_kconfig.get("PARAM_LED_COLOR_MODE"), "rgb")
+
     def test_nfc_custom_flag_is_set_beside_its_misc_hardware(self):
         self.assertTrue(self.kconfig.is_enabled("CUSTOM_NFC_READER_SETUP"))
         self.assertTrue(any(

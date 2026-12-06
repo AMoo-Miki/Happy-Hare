@@ -23,10 +23,11 @@ from ... import led as klipper_led
 
 class VirtualMmuLedChain:
 
-    def __init__(self, config, unit_name, segment, config_chains):
+    def __init__(self, config, unit_name, segment, config_chains, color_map=None):
         self.printer = config.get_printer()
         self.name = "%s_mmu_%s_leds" % (unit_name, segment)
         self.config_chains = config_chains
+        self.color_map = color_map # Adapts each (r,g,b,w) to LEDs that lack some channels
 
         # Create temporary config section just to access led helper
         led_section = "led %s" % self.name
@@ -53,7 +54,7 @@ class VirtualMmuLedChain:
     def update_leds(self, led_state, print_time):
         chains_to_update = set()
         for color, (chain, led) in zip(led_state, self.leds):
-            chain.led_helper.led_state[led] = color
+            chain.led_helper.led_state[led] = self.color_map(color) if self.color_map else color
             chains_to_update.add(chain)
         for chain in chains_to_update:
             chain.led_helper.need_transmit = True
@@ -90,12 +91,16 @@ class MmuLeds:
 
         self.frame_rate = config.getint('frame_rate', 24)
 
+        # 'red_white' drives LEDs with only a red and a white channel (e.g. the QIDI Box gate
+        # lights): every colour still lights something, and pure red stays red
+        color_map = config.getchoice('color_mode', {'rgb': None, 'red_white': MmuLeds.to_red_white}, 'rgb')
+
         # Create virtual led chains
         self.virtual_chains = {}
         for segment in self.SEGMENTS:
             name = "%s_leds" % segment
             config_chains = [self.parse_chain(line) for line in config.get(name, '').split('\n') if line.strip()]
-            self.virtual_chains[segment] = VirtualMmuLedChain(config, self.mmu_unit.name, segment, config_chains)
+            self.virtual_chains[segment] = VirtualMmuLedChain(config, self.mmu_unit.name, segment, config_chains, color_map)
 
         # Decide the gate boundaries once so effect creation and runtime updates cannot
         # disagree. Without an explicit count list this preserves the existing equal split.
@@ -301,6 +306,14 @@ class MmuLeds:
                 )
 
         return rgb
+
+    @staticmethod
+    def to_red_white(color):
+        # White carries everything that isn't red (the brightest non-red channel, or the
+        # white channel itself); red keeps only the excess of red over green and blue. So
+        # white, blue and green show white, pure red shows red, orange shows some of each
+        r, g, b, w = color
+        return (max(0., r - max(g, b)), 0., 0., max(g, b, w))
 
     @staticmethod
     def apply_intensity(rgb, intensity):
