@@ -337,6 +337,34 @@ class TestInstallSh(unittest.TestCase):
         self.assertEqual(sorted(result.stdout.split()),
                          [str(base / "myprinter.cfg.pickle"), str(base / "myprinter.cfg_unit0.pickle")])
 
+    def test_test_mode_paths_win_over_the_copied_kconfig(self):
+        # A .mmu_config copied from a real install carries its paths. In test mode they must
+        # not reach the build, or install.sh -t rewrites the live printer config
+        kconfig = self.write(self.root / ".mmu_config", "
+".join((
+            'CONFIG_KLIPPER_HOME="~/klipper"',
+            'CONFIG_KLIPPER_CONFIG_HOME="~/printer_data/config"',
+            'CONFIG_MOONRAKER_HOME="~/moonraker"', "")))
+        future = time.time() + 1000      # newer than every Kconfig source, so make never rebuilds it
+        os.utime(kconfig, (future, future))
+        extra = self.write(self.root / "extra.mk",
+                           "print_homes:
+	@echo $(KLIPPER_HOME) $(KLIPPER_CONFIG_HOME) $(MOONRAKER_HOME)
+")
+
+        def homes(*args):
+            return subprocess.run(
+                ["make", "--no-print-directory", "-s", "-f", "Makefile", "-f", str(extra), "print_homes",
+                 "KCONFIG_CONFIG={}".format(kconfig), "OUT={}".format(self.root / "out"), *args],
+                cwd=REPO_ROOT, text=True, capture_output=True, check=True).stdout.split()
+
+        testdir = self.root / "mmu_test"
+        self.assertEqual(homes("TESTDIR={}".format(testdir)),
+                         [str(testdir / "klipper"), str(testdir / "printer_data" / "config"),
+                          str(testdir / "moonraker")])
+        home = os.path.expanduser("~")
+        self.assertEqual(homes(), [home + "/klipper", home + "/printer_data/config", home + "/moonraker"])
+
     def test_unit_config_is_stale_when_parent_config_is_newer(self):
         # Future mtimes put both files after every Kconfig source, so only
         # their order relative to each other decides.

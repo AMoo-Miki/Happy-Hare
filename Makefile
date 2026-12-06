@@ -161,6 +161,14 @@ define convert_list
 $(strip $(foreach t,$(subst $(comma), ,$(1)),$(subst $(space),_,$(strip $(t)))))
 endef
 
+# Test mode (install.sh -t) must never write outside TESTDIR. A copied .mmu_config carries the
+# real install's paths, and the include above would otherwise win over install.sh's exports
+ifneq ($(TESTDIR),)
+  override CONFIG_KLIPPER_HOME := $(TESTDIR)/klipper
+  override CONFIG_KLIPPER_CONFIG_HOME := $(TESTDIR)/printer_data/config
+  override CONFIG_MOONRAKER_HOME := $(TESTDIR)/moonraker
+endif
+
 # We strip these from surrounding quotes, and replace ~ with $(HOME)
 KLIPPER_HOME            := $(call unwrap,$(CONFIG_KLIPPER_HOME))
 KLIPPER_CONFIG_HOME     := $(call unwrap,$(CONFIG_KLIPPER_CONFIG_HOME))
