@@ -261,6 +261,7 @@ class MmuController(MmuFilamentMovement):
         self._seed_config_changes()
 
         self._load_tigertag_registry()
+        self._load_qidi_filament_list()
 
         # Setup events for managing internal print state machine
         self.psm.register_event_handlers()
@@ -4505,6 +4506,32 @@ class MmuController(MmuFilamentMovement):
             return
         self.log_to_file("TigerTag registry: loaded %d of %d tables from %s, %d new ID(s)"
                          % (found, len(tigertag_registry.TABLES), cache_dir, added), prefix='')
+
+
+    def _load_qidi_filament_list(self):
+        """
+        With nfc_qidi_filament_list set, read QIDI tag codes (materials with their temperatures,
+        colours and vendors) from a QIDI officiall_filas_list.cfg, for tags written with codes
+        beyond QIDI's own. A relative path is beside Klipper's config file. Once, at startup;
+        every startup first resets to the built-in tables (RESTART keeps the parser loaded).
+        A file that can't be read is reported and the built-in tables are kept
+        """
+        from .unit.nfc import tag_parser
+        tag_parser.reset_qidi_filament_list()
+        path = (self.p.nfc_qidi_filament_list or '').strip()
+        if not path:
+            return
+        import os
+        path = os.path.expanduser(path)
+        if not os.path.isabs(path):
+            config_file = self.printer.get_start_args().get('config_file') or ''
+            path = os.path.join(os.path.dirname(os.path.abspath(config_file)), path)
+        try:
+            counts = tag_parser.load_qidi_filament_list(path)
+        except Exception as e:
+            self.log_warning("QIDI filament list: couldn't load %s (%s); using the built-in QIDI tag codes" % (path, str(e)))
+            return
+        self.log_to_file("QIDI filament list: loaded %d filaments, %d colours and %d vendors from %s" % (counts + (path,)), prefix='')
 
 
     def nfc_deep_read_enabled(self, unit):

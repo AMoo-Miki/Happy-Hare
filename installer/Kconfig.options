@@ -10,6 +10,7 @@
 #   PARAM_SPOOLMAN_NFC_AUTO_CREATE
 #   PARAM_SPOOLMAN_NFC_PREFER_DB_TEMPS
 #   PARAM_NFC_TIGERTAG_REGISTRY
+#   PARAM_NFC_QIDI_FILAMENT_LIST
 #   PARAM_ENDLESS_SPOOL_ENABLED
 #   PARAM_ENDLESS_SPOOL_ON_LOAD
 #   PARAM_ENDLESS_SPOOL_AUTO_GROUPS
@@ -204,6 +205,15 @@ menu "Global software options"
       One setting for the whole printer. Moonraker downloads TigerTag's ID tables daily, when
       they change, into mmu/optional/tigertag; Klipper adds their new IDs to the built-in
       tables at startup. Affects TigerTags read on units with nfc_deep_read on. Needs internet.
+
+  config PARAM_NFC_QIDI_FILAMENT_LIST
+    string "QIDI filament list for QIDI tag codes"
+    default ""
+    help
+      Path to a QIDI officiall_filas_list.cfg ([filaN], [colordict], [vendor_list]), relative to
+      printer.cfg or absolute. QIDI tags store only codes; this file names them, so tags written
+      with your own material, colour or vendor codes read correctly, with the list's
+      temperatures. Empty uses the built-in QIDI tables.
 
 
 # -------------------------------------
