@@ -2613,6 +2613,11 @@ class MmuFilamentMovement:
                         self.reset_sync_gear_to_extruder(False if extruder_only else None, force_grip=True)
                     self.wrap_gcode_command(self.p.pre_load_macro, exception=True, wait=True)
 
+            elif extruder_only and self.p.extruder_only_macros and self.p.pre_load_macro:
+                # Extruder-only and bypass loads purge too, so give them the same pre-load park
+                self.reset_sync_gear_to_extruder(False, force_grip=True)
+                self.wrap_gcode_command(self.p.pre_load_macro, exception=True, wait=True)
+
             # Name the gate, like preload, unload and eject do. Not for an extruder-only
             # load (no gate involved) nor for bypass/unknown, where there is no gate to name.
             self.log_info("Loading %s..." % (
@@ -2909,6 +2914,11 @@ class MmuFilamentMovement:
                         # Ensure expected sync/grip state before macro
                         self.reset_sync_gear_to_extruder(False if extruder_only else None, force_grip=True)
                         self.wrap_gcode_command(self.p.pre_unload_macro, exception=True, wait=True)
+
+            elif extruder_only and self.p.extruder_only_macros and self.p.pre_unload_macro:
+                # Extruder-only and bypass unloads form or cut a tip too, so run the same pre-unload macro
+                self.reset_sync_gear_to_extruder(False, force_grip=True)
+                self.wrap_gcode_command(self.p.pre_unload_macro, exception=True, wait=True)
 
             # Name the gate, like preload and eject do. Not for an extruder-only unload
             # (no gate involved) nor for bypass/unknown, where selected_gate_string() has
