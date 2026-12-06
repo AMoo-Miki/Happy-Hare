@@ -43,6 +43,7 @@
 #   PARAM_FILAMENT_RECOVERY_ON_PAUSE
 #   PARAM_RETRY_TOOL_CHANGE_ON_ERROR
 #   PARAM_BYPASS_AUTOLOAD
+#   PARAM_BYPASS_RUNOUT
 
 # Statistics table tokens known to the MMU_STATS console table
 console_stat_column := (pre_unload|form_tip|unload|post_unload|pre_load|load|purge|post_load|total)
@@ -541,6 +542,15 @@ menu "Global software options"
     depends on MMU_HAS_SENSOR_EXTRUDER
     help
       If extruder sensor fitted this controls the automatic loading of extruder for bypass operation
+
+  config PARAM_BYPASS_RUNOUT
+    boolint "Detect filament runout when printing from the bypass?"
+    default 0
+    depends on MMU_HAS_SENSOR_EXTRUDER
+    help
+      If extruder (or toolhead) sensor fitted, a runout on it while printing from the bypass pauses
+      the print. Only those toolhead sensors are armed: the MMU's own gate and hub sensors are not
+      in the bypass filament path and stay disarmed
 
 
 # -------------------------------------
