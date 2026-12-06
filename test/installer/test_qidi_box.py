@@ -26,6 +26,18 @@ class TestQidiBoxProfile(unittest.TestCase):
             )
         cls.rendered = cfg.render(cls.profile)
 
+    def test_gear_accels_match_stock_box_stepper(self):
+        # The gear turns the spool, so hard starts jerk it: stock uses 50 except the long push
+        for symbol, value in (("PARAM_GEAR_LOAD_ACCEL", "300"),
+                              ("PARAM_GEAR_UNLOAD_ACCEL", "50"),
+                              ("PARAM_GEAR_SHORT_MOVE_ACCEL", "50")):
+            with self.subTest(symbol=symbol):
+                self.assertEqual(self.kconfig.get(symbol), value)
+
+    def test_bypass_is_off_without_a_plus4(self):
+        # Only the Plus4 has a rear spool path that bypasses the Box
+        self.assertEqual(self.kconfig.get("PARAM_HAS_BYPASS"), "0")
+
     def test_nfc_custom_flag_is_set_beside_its_misc_hardware(self):
         self.assertTrue(self.kconfig.is_enabled("CUSTOM_NFC_READER_SETUP"))
         self.assertTrue(any(
