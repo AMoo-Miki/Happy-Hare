@@ -106,3 +106,41 @@ class LEDHelper:
                 lookahead_bgfunc)
         else:
             lookahead_bgfunc(None)
+
+
+class PrinterPWMLED:
+    """
+    [led <name>]: one LED driven by up to four plain PWM pins (klippy/extras/led.py,
+    PrinterPWMLED). The QIDI Box gate lights are four of these, each with only a white and
+    a red pin. `pwm` holds the last duty written to each pin, keyed by channel name, which
+    is what the real MCU would show: a channel with no pin is simply not driven.
+    """
+    CHANNELS = ('red', 'green', 'blue', 'white')
+
+    def __init__(self, config):
+        self.printer = config.get_printer()
+        self.pins = {}
+        for index, channel in enumerate(self.CHANNELS):
+            pin = config.get(channel + '_pin', None)
+            if pin is not None:
+                self.pins[channel] = (index, pin)
+        if not self.pins:
+            raise config.error("No LED pin definitions found in '%s'" % (config.get_name(),))
+        config.getfloat('cycle_time', 0.010)
+        config.getboolean('hardware_pwm', False)
+        self.led_helper = LEDHelper(config, self.update_leds, 1)
+        self.pwm = {channel: 0. for channel in self.pins}
+        self.transmits = 0          # test assertion surface
+
+    def update_leds(self, led_state, print_time):
+        self.transmits += 1
+        color = led_state[0]
+        for channel, (index, _pin) in self.pins.items():
+            self.pwm[channel] = color[index]
+
+    def get_status(self, eventtime=None):
+        return self.led_helper.get_status(eventtime)
+
+
+def load_config_prefix(config):
+    return PrinterPWMLED(config)

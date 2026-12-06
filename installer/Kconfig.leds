@@ -28,6 +28,7 @@
 #   PARAM_STATUS_LEDS
 #   PARAM_LOGO_LEDS
 #   PARAM_FRAME_RATE
+#   PARAM_LED_COLOR_MODE
 #
 # Can be disabled and forced off with:
 #   select UNSELECT_MMU_HAS_LEDS
@@ -118,6 +119,12 @@ if MMU_HAS_LEDS
         Set the LED animation frame rate. The default is 24 frames per second.
         Reducing this to 15 can slightly reduce Klipper CPU load, although lower
         values may make some effects look less smooth.
+
+    # rgb, or red_white for LEDs with only a red and a white channel (set by the
+    # board that has them, e.g. the QIDI Box gate lights)
+    config PARAM_LED_COLOR_MODE
+      string
+      default "rgb"
 
     config PARAM_EXIT_LEDS
       string

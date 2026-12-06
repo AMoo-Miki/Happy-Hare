@@ -206,9 +206,150 @@ pin: $(MCU_NAME):PA6\n\
 stepper: mmu_stepper $(UNIT_NAME)_gear$(comma) mmu_stepper $(UNIT_NAME)_gear_1$(comma) mmu_stepper $(UNIT_NAME)_gear_2$(comma) mmu_stepper $(UNIT_NAME)_gear_3\n\
 
 
+  # -------------------------------------
+  # Gate lights
+  # One light per gate with only a white and a red channel, as plain PWM pins
+  # (QIDI's stock box_stepper drives them as a [led] with white_pin/red_pin).
+  # color_mode red_white maps Happy Hare's colours onto those two channels, and
+  # the effects below use them directly: white for normal states, red for
+  # errors, each solid, blinking or breathing.
+  # -------------------------------------
+
+  config CUSTOM_LED_SETUP
+    def_bool y
+mh_led_qidi_box := \
+[led $(UNIT_NAME)_gate0]\n\
+white_pin: $(MCU_NAME):PA1\n\
+red_pin: $(MCU_NAME):PA2\n\
+\n\
+[led $(UNIT_NAME)_gate1]\n\
+white_pin: $(MCU_NAME):PB4\n\
+red_pin: $(MCU_NAME):PB5\n\
+\n\
+[led $(UNIT_NAME)_gate2]\n\
+white_pin: $(MCU_NAME):PA14\n\
+red_pin: $(MCU_NAME):PA15\n\
+\n\
+[led $(UNIT_NAME)_gate3]\n\
+white_pin: $(MCU_NAME):PC4\n\
+red_pin: $(MCU_NAME):PC5\n\
+\n\
+
+  config PARAM_EXIT_LEDS
+    default "led:$(UNIT_NAME)_gate0 (1); led:$(UNIT_NAME)_gate1 (1); led:$(UNIT_NAME)_gate2 (1); led:$(UNIT_NAME)_gate3 (1)"
+  config PARAM_LED_COLOR_MODE
+    default "red_white"
+  # Every frame is a PWM update over USB for each changed pin; 12 fps is plenty
+  # for blinking and breathing
+  config PARAM_FRAME_RATE
+    default 12
+
+  # State           Light
+  # gate empty      off
+  # gate available  white, solid and dim (bright when it's the selected gate)
+  # gate loaded     white, slow breathing
+  # gate unknown    white, slow blink (fast when selected)
+  # empty selected  red, solid
+  # load / unload   white, fast breathing
+  # select / check  white, fast blink
+  # heating         red, slow breathing
+  # error           red, fast blink
+  # NFC read / fail white / red fast blink
+  config PARAM_EFFECT_LOADING
+    default "qbox_white_breathe_fast_$(UNIT_NAME), (1, 1, 1)"
+  config PARAM_EFFECT_LOADING_EXTRUDER
+    default "qbox_white_breathe_fast_$(UNIT_NAME), (1, 1, 1)"
+  config PARAM_EFFECT_UNLOADING
+    default "qbox_white_breathe_fast_$(UNIT_NAME), (1, 1, 1)"
+  config PARAM_EFFECT_UNLOADING_EXTRUDER
+    default "qbox_white_breathe_fast_$(UNIT_NAME), (1, 1, 1)"
+  config PARAM_EFFECT_HEATING
+    default "qbox_red_breathe_$(UNIT_NAME), (1, 0, 0)"
+  config PARAM_EFFECT_SELECTING
+    default "qbox_white_blink_fast_$(UNIT_NAME), (1, 1, 1)"
+  config PARAM_EFFECT_CHECKING
+    default "qbox_white_blink_fast_$(UNIT_NAME), (1, 1, 1)"
+  config PARAM_EFFECT_PRELOADING
+    default "qbox_white_blink_fast_$(UNIT_NAME), (1, 1, 1)"
+  config PARAM_EFFECT_INITIALIZED
+    default "qbox_white_breathe_slow_$(UNIT_NAME), (1, 1, 1), 4"
+  config PARAM_EFFECT_ERROR
+    default "qbox_red_blink_$(UNIT_NAME), (1, 0, 0), 10"
+  config PARAM_EFFECT_COMPLETE
+    default "qbox_white_blink_fast_$(UNIT_NAME), (1, 1, 1), 5"
+  config PARAM_EFFECT_GATE_SELECTED
+    default "qbox_white_breathe_slow_$(UNIT_NAME), (1, 1, 1)"
+  config PARAM_EFFECT_GATE_AVAILABLE
+    default "qbox_white_dim_$(UNIT_NAME), (0.25, 0.25, 0.25)"
+  config PARAM_EFFECT_GATE_AVAILABLE_SEL
+    default "qbox_white_$(UNIT_NAME), (1, 1, 1)"
+  config PARAM_EFFECT_GATE_UNKNOWN
+    default "qbox_white_blink_slow_$(UNIT_NAME), (0.25, 0.25, 0.25)"
+  config PARAM_EFFECT_GATE_UNKNOWN_SEL
+    default "qbox_white_blink_fast_$(UNIT_NAME), (1, 1, 1)"
+  config PARAM_EFFECT_GATE_EMPTY
+    default "mmu_static_black, (0, 0, 0)"
+  config PARAM_EFFECT_GATE_EMPTY_SEL
+    default "qbox_red_$(UNIT_NAME), (1, 0, 0)"
+  config PARAM_EFFECT_NFC_READ
+    default "qbox_white_blink_fast_$(UNIT_NAME), (1, 1, 1), 0.8"
+  config PARAM_EFFECT_NFC_DEEP_READ
+    default "qbox_white_blink_fast_$(UNIT_NAME), (1, 1, 1), 1.6"
+  config PARAM_EFFECT_NFC_FAIL
+    default "qbox_red_blink_$(UNIT_NAME), (1, 0, 0), 3"
+
+  # Colours are (r, g, b, w): white uses only the white channel and red only the red one
+  config PARAM_MISC_LED_EFFECTS
+    default "$(ml,\
+[mmu_led_effect qbox_white_$(UNIT_NAME)]\n\
+unit      : $(UNIT_NAME)\n\
+define_on : gates$(comma) exit\n\
+layers    : static 0 0 top (0$(comma) 0$(comma) 0$(comma) 1)\n\
+\n\
+[mmu_led_effect qbox_white_dim_$(UNIT_NAME)]\n\
+unit      : $(UNIT_NAME)\n\
+define_on : gates$(comma) exit\n\
+layers    : static 0 0 top (0$(comma) 0$(comma) 0$(comma) 0.25)\n\
+\n\
+[mmu_led_effect qbox_white_breathe_slow_$(UNIT_NAME)]\n\
+unit      : $(UNIT_NAME)\n\
+define_on : gates$(comma) exit\n\
+layers    : breathing 3 0 top (0$(comma) 0$(comma) 0$(comma) 1)\n\
+\n\
+[mmu_led_effect qbox_white_breathe_fast_$(UNIT_NAME)]\n\
+unit      : $(UNIT_NAME)\n\
+define_on : gates$(comma) exit\n\
+layers    : breathing 1 0 top (0$(comma) 0$(comma) 0$(comma) 1)\n\
+\n\
+[mmu_led_effect qbox_white_blink_slow_$(UNIT_NAME)]\n\
+unit      : $(UNIT_NAME)\n\
+define_on : gates$(comma) exit\n\
+layers    : blink 2 0.25 top (0$(comma) 0$(comma) 0$(comma) 1)\n\
+\n\
+[mmu_led_effect qbox_white_blink_fast_$(UNIT_NAME)]\n\
+unit      : $(UNIT_NAME)\n\
+define_on : gates$(comma) exit\n\
+layers    : blink 0.5 0.5 top (0$(comma) 0$(comma) 0$(comma) 1)\n\
+\n\
+[mmu_led_effect qbox_red_$(UNIT_NAME)]\n\
+unit      : $(UNIT_NAME)\n\
+define_on : gates$(comma) exit\n\
+layers    : static 0 0 top (1$(comma) 0$(comma) 0$(comma) 0)\n\
+\n\
+[mmu_led_effect qbox_red_breathe_$(UNIT_NAME)]\n\
+unit      : $(UNIT_NAME)\n\
+define_on : gates$(comma) exit\n\
+layers    : breathing 3 0 top (1$(comma) 0$(comma) 0$(comma) 0)\n\
+\n\
+[mmu_led_effect qbox_red_blink_$(UNIT_NAME)]\n\
+unit      : $(UNIT_NAME)\n\
+define_on : gates$(comma) exit\n\
+layers    : blink 0.5 0.5 top (1$(comma) 0$(comma) 0$(comma) 0)\n\
+)"
+
   config PARAM_MISC_HARDWARE
-    default "$(ml,$(mh_nfc_reader_qidi_box)$(mh_heater_qidi_box)$(mh_heater_fan_qidi_box)$(mh_controller_fan_qidi_box)heater: $(UNIT_NAME)_heater\n)" if MMU_HAS_HEATER && MMU_HAS_ENVIRONMENT_SENSOR
-    default "$(ml,$(mh_nfc_reader_qidi_box)$(mh_controller_fan_qidi_box))"
+    default "$(ml,$(mh_led_qidi_box)$(mh_nfc_reader_qidi_box)$(mh_heater_qidi_box)$(mh_heater_fan_qidi_box)$(mh_controller_fan_qidi_box)heater: $(UNIT_NAME)_heater\n)" if MMU_HAS_HEATER && MMU_HAS_ENVIRONMENT_SENSOR
+    default "$(ml,$(mh_led_qidi_box)$(mh_nfc_reader_qidi_box)$(mh_controller_fan_qidi_box))"
 
   # The dryer's AHT sensor: hardware i2c3, SCL PA8 / SDA PC9 (QIDI's own config uses it)
   i2c_board       := BOARD_TYPE_QIDI_BOX_2_0

@@ -677,3 +677,77 @@ class TestUnitsNotNamedByIndex(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class TestRedWhiteColorMap(unittest.TestCase):
+    """color_mode red_white: every colour lights one of the two channels, pure red stays red."""
+
+    def test_mapping(self):
+        from extras.mmu.unit.mmu_leds import MmuLeds
+        cases = {
+            (1., 1., 1., 0.): (0., 0., 0., 1.),     # white light
+            (1., 0., 0., 0.): (1., 0., 0., 0.),     # error red
+            (0., 0., 1., 0.): (0., 0., 0., 1.),     # blue filament still shows
+            (0., 0.5, 0., 0.): (0., 0., 0., 0.5),   # green keeps its brightness
+            (1., 0.5, 0., 0.): (0.5, 0., 0., 0.5),  # orange is some of each
+            (0., 0., 0., 0.3): (0., 0., 0., 0.3),   # a white-channel effect passes through
+            (0., 0., 0., 0.): (0., 0., 0., 0.),
+        }
+        for color, expected in cases.items():
+            with self.subTest(color=color):
+                self.assertEqual(MmuLeds.to_red_white(color), expected)
+
+
+class TestQidiBoxGateLights(LedTestCase):
+    """
+    The QIDI Box has one white/red PWM light per gate ([led unit0_gateN]), driven through
+    the exit segment with color_mode red_white.
+    """
+    PROFILE = 'qidi_plus4'
+
+    def light(self, gate):
+        return self.hh.printer.lookup_object('led unit0_gate%d' % gate)
+
+    def test_each_gate_has_its_own_light(self):
+        self.assertEqual(self.unit.leds.gate_led_counts('exit'), [1] * 4)
+        for gate in range(4):
+            with self.subTest(gate=gate):
+                self.assertEqual(set(self.light(gate).pins), {'white', 'red'})
+
+    def test_colours_reach_the_white_and_red_pins(self):
+        self.hh.run_gcode("_MMU_STOP_LED_EFFECTS")
+        self.hh.run_gcode('SET_LED LED=unit0_mmu_exit_leds INDEX=1 RED=0 GREEN=0 BLUE=1 TRANSMIT=0')
+        self.hh.run_gcode('SET_LED LED=unit0_mmu_exit_leds INDEX=2 RED=1 GREEN=0 BLUE=0 TRANSMIT=1')
+        self.assertEqual(self.light(0).pwm, {'red': 0., 'white': 1.})
+        self.assertEqual(self.light(1).pwm, {'red': 1., 'white': 0.})
+
+    def test_boot_paints_every_gate(self):
+        for gate in range(4):
+            with self.subTest(gate=gate):
+                self.assertGreater(self.light(gate).transmits, 0)
+
+    def _static_states(self, available):
+        # Static mode paints each state's fallback RGB, so the pins are deterministic
+        self.hh.run_gcode('MMU_LED ANIMATION=0')
+        for gate in range(4):
+            self.hh.run_gcode('MMU_GATE_MAP GATE=%d AVAILABLE=%d QUIET=1' % (gate, available(gate)))
+        self.hh.reactor.advance(WARMUP)
+
+    def test_available_gates_are_white_only(self):
+        self._static_states(lambda gate: 1)
+        for gate in range(4):
+            with self.subTest(gate=gate):
+                pwm = self.light(gate).pwm
+                self.assertEqual(pwm['red'], 0.)
+                # Selected gate is bright white, the others dim
+                selected = gate == self.hh.mmu.gate_selected
+                self.assertEqual(pwm['white'], 1. if selected else 0.25)
+
+    def test_selected_empty_gate_is_red_and_other_empty_gates_are_off(self):
+        selected = self.hh.mmu.gate_selected
+        self.assertIn(selected, range(4))
+        self._static_states(lambda gate: 0)
+        for gate in range(4):
+            with self.subTest(gate=gate):
+                expected = {'red': 1., 'white': 0.} if gate == selected else {'red': 0., 'white': 0.}
+                self.assertEqual(self.light(gate).pwm, expected)

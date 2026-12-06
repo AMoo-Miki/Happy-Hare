@@ -12,6 +12,7 @@ config MMU_TYPE_QIDI_BOX_1_0
   select MMU_HAS_SENSOR_EXTRUDER
   imply  MMU_HAS_ENVIRONMENT_SENSOR
   imply  MMU_HAS_HEATER
+  imply  MMU_HAS_LEDS                     # Per-gate white/red gate lights
   select PARAM_FILAMENT_ALWAYS_GRIPPED
   select MMU_GEAR_ROTATES_SPOOL           # Gate gear motor turns the spool
   select MMU_HAS_NFC_READER
