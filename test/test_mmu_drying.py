@@ -115,6 +115,10 @@ class TestDryingRotationWhilePrinting(unittest.TestCase):
         self.addCleanup(self.hh.close)
         self.hh.boot()
         self.unit = self.hh.mmu.mmu_unit(0)
+        # The timings below assume a segment can reach the configured speed. The QIDI Box
+        # preset's gentle 50 mm/s^2 (stock box_stepper) only rotates more slowly, in more
+        # segments, so pin the accel to keep these about the rotation mechanics
+        self.unit.p.gear_short_move_accel = 400.
         self.manager = self.unit.environment_manager
         self.toolhead = self.hh.printer.lookup_object('toolhead')
         self.stepper_enable = self.hh.printer.lookup_object('stepper_enable')
