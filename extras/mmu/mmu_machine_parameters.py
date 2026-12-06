@@ -135,6 +135,7 @@ class MmuMachineParameters(TunableParametersBase):
         ParamSpec('spoolman_nfc_auto_create',      'int',    0,             section="FEATURES", limits=dict(minval=0, maxval=1)),
         ParamSpec('spoolman_nfc_prefer_db_temps',  'int',    0,             section="FEATURES", limits=dict(minval=0, maxval=1)),
         ParamSpec('nfc_tigertag_registry',         'int',    0,             section="FEATURES", limits=dict(minval=0, maxval=1)),
+        ParamSpec('nfc_qidi_filament_list',        'str',    '',            section="FEATURES"),
         ParamSpec('spoolman_led_segment',          'choice', 'gate_status', section="FEATURES", choices={o: o for o in ('gate_status', 'status', 'both')}),
 
         ParamSpec('t_macro_color',                 'choice', T_MACRO_COLOR_SLICER, section="FEATURES", choices={o: o for o in T_MACRO_COLOR_OPTIONS}, on_change=_on_t_macro_color),

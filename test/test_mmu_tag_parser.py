@@ -580,3 +580,97 @@ class TestParseDiagnostics(TagParserTestCase):
                              trace=lambda level, msg, *a: seen.append(msg % a))
         self.assertTrue(any('unrecognized' in line or 'no NDEF' in line
                             for line in seen), seen)
+
+
+def qidi_image(material, color, vendor):
+    """QIDI Box tag: MIFARE Classic 1K, sector 1 block 0 (byte 64) = material, colour, vendor codes"""
+    raw = bytearray(1024)
+    raw[64:67] = bytes((material, color, vendor))
+    return bytes(raw)
+
+
+QIDI_LIST = """\
+[fila1]
+filament                       = PLA
+min_temp                       = 190
+max_temp                       = 240
+type                           = PLA
+
+[fila9]
+filament                       = 
+min_temp                       = 0
+max_temp                       = 0
+type                           = 
+
+[fila51]
+filament                       = PLA Plus
+min_temp                       = 200
+max_temp                       = 250
+type                           = PLA
+
+[colordict]
+1                              = #FAFAFA
+25                             = #5c6d52
+26                             = not-a-colour
+
+[vendor_list]
+0                              = Generic
+1                              = QIDI
+2                              = SUNLU
+"""
+
+
+class TestQidiFilamentList(unittest.TestCase):
+    """nfc_qidi_filament_list: a QIDI officiall_filas_list.cfg names the codes on QIDI tags."""
+
+    def setUp(self):
+        import os, tempfile
+        self.dir = tempfile.mkdtemp()
+        self.path = os.path.join(self.dir, "officiall_filas_list.cfg")
+        with open(self.path, "w", encoding="utf-8") as f:
+            f.write(QIDI_LIST)
+        self.addCleanup(tag_parser.reset_qidi_filament_list)
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def parse(self, *codes):
+        return tag_parser._try_qidi_box(qidi_image(*codes))
+
+    def test_built_in_tables_without_a_list(self):
+        info = self.parse(1, 1, 1)
+        self.assertEqual((info["material"], info["brand"], info["color_hex"]), ("PLA", "QIDI", "FAFAFA"))
+        self.assertNotIn("min_temp", info)
+        self.assertIsNone(self.parse(51, 1, 1))          # beyond QIDI's own codes
+        self.assertIsNone(self.parse(1, 25, 1))
+        self.assertEqual(self.parse(1, 1, 2)["brand"], "Unknown(2)")
+
+    def test_the_list_names_its_own_codes(self):
+        self.assertEqual(tag_parser.load_qidi_filament_list(self.path), (2, 2, 3))
+        info = self.parse(51, 25, 2)
+        self.assertEqual(info["material"], "PLA")
+        self.assertEqual(info["material_detail"], "PLA Plus")
+        self.assertEqual((info["min_temp"], info["max_temp"]), (200, 250))
+        self.assertEqual(info["color_hex"], "5C6D52")
+        self.assertEqual(info["brand"], "SUNLU")
+
+    def test_codes_the_list_leaves_out_use_the_built_in_tables(self):
+        tag_parser.load_qidi_filament_list(self.path)
+        info = self.parse(11, 2, 1)                       # fila11 / colour 2 not in the list
+        self.assertEqual((info["material"], info["color_hex"], info["brand"]), ("ABS", "060606", "QIDI"))
+        self.assertNotIn("material_detail", info)
+        self.assertNotIn("min_temp", info)
+        self.assertEqual(self.parse(9, 1, 1)["material"], "Unknown(9)")   # empty entry is skipped
+        self.assertIsNone(self.parse(1, 26, 1))           # invalid colour line is skipped
+
+    def test_reset_drops_the_list(self):
+        tag_parser.load_qidi_filament_list(self.path)
+        tag_parser.reset_qidi_filament_list()
+        self.assertIsNone(self.parse(51, 1, 1))
+
+    def test_an_unreadable_list_leaves_the_tables_alone(self):
+        tag_parser.load_qidi_filament_list(self.path)
+        with self.assertRaises(OSError):
+            tag_parser.load_qidi_filament_list(self.path + ".missing")
+        self.assertEqual(self.parse(51, 1, 1)["material_detail"], "PLA Plus")

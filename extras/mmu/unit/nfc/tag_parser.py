@@ -1825,9 +1825,11 @@ def _try_qidi_box(raw: bytes) -> Optional[dict]:
     col_code = raw[65]
     mfg_code = raw[66]
 
-    if mat_code < 1 or mat_code > 50:
+    # A filament list (load_qidi_filament_list) extends the codes a tag may use
+    filament = _qidi_filaments.get(mat_code)
+    if filament is None and (mat_code < 1 or mat_code > 50):
         return None
-    if col_code < 1 or col_code > 24:
+    if col_code not in _qidi_colors and (col_code < 1 or col_code > 24):
         return None
 
     # Extra sanity: bytes should not look like ASCII hex (which would indicate Creality)
@@ -1838,17 +1840,17 @@ def _try_qidi_box(raw: bytes) -> Optional[dict]:
     except Exception:
         pass
 
-    material = _QIDI_MATERIALS.get(mat_code, f"Unknown({mat_code})")
-    color_hex = _QIDI_COLORS.get(col_code, "")
-    if mfg_code == 1:
+    color_hex = _qidi_colors.get(col_code) or _QIDI_COLORS.get(col_code, "")
+    if mfg_code in _qidi_vendors:
+        brand = _qidi_vendors[mfg_code]
+    elif mfg_code == 1:
         brand = "QIDI"
     elif mfg_code == 0:
         brand = "Generic"
     else:
         brand = f"Unknown({mfg_code})"
 
-    return {
-        "material": material,
+    info = {
         "brand": brand,
         "color_hex": color_hex,
         "material_code": mat_code,
@@ -1857,6 +1859,91 @@ def _try_qidi_box(raw: bytes) -> Optional[dict]:
         "diameter_mm": 1.75,
         "tag_format": "qidi",
     }
+    if filament is not None:
+        # The list's 'type' is the material family (PLA), 'filament' its name (PLA Plus)
+        info["material"] = filament["type"] or filament["name"]
+        if filament["name"] != info["material"]:
+            info["material_detail"] = filament["name"]
+        for key in ("min_temp", "max_temp"):
+            if filament[key]:
+                info[key] = filament[key]
+    else:
+        info["material"] = _QIDI_MATERIALS.get(mat_code, f"Unknown({mat_code})")
+    return info
+
+
+# QIDI firmware keeps its tag codes in officiall_filas_list.cfg: [filaN] sections (filament,
+# type, min_temp, max_temp), [colordict] (N = #RRGGBB) and [vendor_list] (N = name). Users add
+# their own codes there for tags they write. With nfc_qidi_filament_list set, Klipper loads that
+# file at startup (mmu_controller._load_qidi_filament_list); its entries win over the built-in
+# tables above, which still cover codes it doesn't list. RESTART keeps this module loaded, so
+# each startup resets first.
+_qidi_filaments: dict = {}
+_qidi_colors: dict = {}
+_qidi_vendors: dict = {}
+
+
+def reset_qidi_filament_list() -> None:
+    """Back to the built-in QIDI tables only"""
+    _qidi_filaments.clear()
+    _qidi_colors.clear()
+    _qidi_vendors.clear()
+
+
+def load_qidi_filament_list(path: str) -> tuple:
+    """Load a QIDI officiall_filas_list.cfg; returns how many (filaments, colors, vendors) it
+    holds. Entries without a name or a valid colour are skipped. Raises OSError if the file
+    can't be read and configparser.Error if it isn't an ini file; the tables are untouched then."""
+    import configparser
+    parser = configparser.RawConfigParser(strict=False, interpolation=None)
+    with open(path, encoding="utf-8") as f:
+        parser.read_file(f)
+
+    def _code(text):
+        try:
+            code = int(text)
+        except (TypeError, ValueError):
+            return None
+        return code if 0 <= code <= 255 else None
+
+    def _temp(section, key):
+        try:
+            value = int(float(parser.get(section, key, fallback="0")))
+        except ValueError:
+            return None
+        return value if 0 < value < 500 else None
+
+    filaments, colors, vendors = {}, {}, {}
+    for section in parser.sections():
+        m = re.fullmatch(r"fila(\d+)", section.strip())
+        if not m:
+            continue
+        code = _code(m.group(1))
+        name = parser.get(section, "filament", fallback="").strip()
+        if code is None or not name:
+            continue
+        filaments[code] = {
+            "name": name,
+            "type": parser.get(section, "type", fallback="").strip(),
+            "min_temp": _temp(section, "min_temp"),
+            "max_temp": _temp(section, "max_temp"),
+        }
+    if parser.has_section("colordict"):
+        for key, value in parser.items("colordict"):
+            code, hex_value = _code(key), value.strip().lstrip("#")
+            if code is not None and re.fullmatch(r"[0-9A-Fa-f]{6}", hex_value):
+                colors[code] = hex_value.upper()
+    if parser.has_section("vendor_list"):
+        for key, value in parser.items("vendor_list"):
+            code, name = _code(key), value.strip()
+            if code is not None and name:
+                vendors[code] = name
+
+    reset_qidi_filament_list()
+    _qidi_filaments.update(filaments)
+    _qidi_colors.update(colors)
+    _qidi_vendors.update(vendors)
+    return len(filaments), len(colors), len(vendors)
 
 
 # ---- OpenTag3D -------------------------------------------------------------
