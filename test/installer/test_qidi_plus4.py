@@ -111,15 +111,25 @@ class TestQidiPlus4Toolhead(unittest.TestCase):
         self.assertGreaterEqual(retract - residual, pushback)
 
     def test_measured_entry_sensor_sits_above_the_blade(self):
-        # Measured on a Plus4: the hall sensor is ~24mm above the gears, above the blade.
-        # The cut check needs entry-to-gears above blade-to-gears to look for the sensor
-        # above the cut, and 22 keeps the gear-only push short of the gears
+        # Measured on a Plus4: the hall sensor is ~117mm from the nozzle, ~45mm above the
+        # gears and well above the blade. The cut check needs entry-to-gears above
+        # blade-to-gears to look for the sensor above the cut
         blade = float(self.kconfig.get("VAR_CUT_TIP_BLADE_POS"))
         gears = float(self.kconfig.get("PARAM_TOOLHEAD_EXTRUDER_TO_NOZZLE"))
         entry = float(self.kconfig.get("PARAM_TOOLHEAD_ENTRY_TO_EXTRUDER"))
-        self.assertEqual(entry, 22.)
+        self.assertEqual(entry, 45.)
         self.assertGreater(entry, blade - gears)
-        self.assertIn("toolhead_entry_to_extruder  : 22", self.machine)
+        self.assertIn("toolhead_entry_to_extruder  : 45", self.machine)
+
+    def test_cut_strike_matches_stock(self):
+        # QIDI's stock CUT_FILAMENT strikes the pin at F3000
+        self.assertEqual(self.kconfig.get("VAR_CUT_TIP_CUT_FAST_MOVE_SPEED"), "50")
+
+    def test_bypass_is_shown_and_watched_for_runout(self):
+        # The rear spool holder feeds the toolhead without a Box gate; the hall sensor is
+        # its only runout sensor
+        self.assertEqual(self.kconfig.get("PARAM_BYPASS_RUNOUT"), "1")
+        self.assertEqual(self.kconfig.get("PARAM_HAS_BYPASS"), "1")
 
 
 

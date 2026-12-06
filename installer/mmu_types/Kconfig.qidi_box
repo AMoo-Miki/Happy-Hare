@@ -108,6 +108,12 @@ if MMU_TYPE_QIDI_BOX_1_0
   # not applied when the preload endstop is 'none'.
 
 
+  # The Plus4 feeds the toolhead from its rear spool holder too, and the Box has no gate
+  # for it, so show that path as this unit's bypass
+  config PARAM_HAS_BYPASS
+    default 1 if TOOLHEAD_TYPE_QIDI_PLUS4
+    default 1 if MULTI_UNIT && "$(printer_toolhead_qidi_plus4)" = "y"
+
   source "Kconfig.capabilities"
 
 
@@ -153,6 +159,16 @@ if MMU_TYPE_QIDI_BOX_1_0
   endif
 
   # Speeds ---------------------------------
+  # The gear turns the spool itself, so a hard start jerks the whole spool and can snap
+  # brittle filament. QIDI's box_stepper uses 50mm/s^2 for everything except the long push
+  # to the toolhead (300); Happy Hare uses the load/unload accels for moves over 70mm and
+  # the short-move accel for the rest
+  config PARAM_GEAR_LOAD_ACCEL
+    default 300
+  config PARAM_GEAR_UNLOAD_ACCEL
+    default 50
+  config PARAM_GEAR_SHORT_MOVE_ACCEL
+    default 50
   config PARAM_GEAR_LOAD_SPEED
     default 120
   config PARAM_GEAR_SHORT_MOVE_SPEED
