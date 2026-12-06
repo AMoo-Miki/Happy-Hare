@@ -721,9 +721,33 @@ class TestQidiBoxGateLights(LedTestCase):
         self.assertEqual(self.light(0).pwm, {'red': 0., 'white': 1.})
         self.assertEqual(self.light(1).pwm, {'red': 1., 'white': 0.})
 
-    def test_idle_gates_never_show_red(self):
-        # Booted with no error, every gate shows a white-channel state effect
+    def test_boot_paints_every_gate(self):
         for gate in range(4):
             with self.subTest(gate=gate):
                 self.assertGreater(self.light(gate).transmits, 0)
-                self.assertEqual(self.light(gate).pwm['red'], 0.)
+
+    def _static_states(self, available):
+        # Static mode paints each state's fallback RGB, so the pins are deterministic
+        self.hh.run_gcode('MMU_LED ANIMATION=0')
+        for gate in range(4):
+            self.hh.run_gcode('MMU_GATE_MAP GATE=%d AVAILABLE=%d QUIET=1' % (gate, available(gate)))
+        self.hh.reactor.advance(WARMUP)
+
+    def test_available_gates_are_white_only(self):
+        self._static_states(lambda gate: 1)
+        for gate in range(4):
+            with self.subTest(gate=gate):
+                pwm = self.light(gate).pwm
+                self.assertEqual(pwm['red'], 0.)
+                # Selected gate is bright white, the others dim
+                selected = gate == self.hh.mmu.gate_selected
+                self.assertEqual(pwm['white'], 1. if selected else 0.25)
+
+    def test_selected_empty_gate_is_red_and_other_empty_gates_are_off(self):
+        selected = self.hh.mmu.gate_selected
+        self.assertIn(selected, range(4))
+        self._static_states(lambda gate: 0)
+        for gate in range(4):
+            with self.subTest(gate=gate):
+                expected = {'red': 1., 'white': 0.} if gate == selected else {'red': 0., 'white': 0.}
+                self.assertEqual(self.light(gate).pwm, expected)
