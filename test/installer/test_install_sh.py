@@ -362,15 +362,30 @@ class TestInstallSh(unittest.TestCase):
         home = os.path.expanduser("~")
         self.assertEqual(homes(), [home + "/klipper", home + "/printer_data/config", home + "/moonraker"])
 
+    def make(self, target, config, *extra):
+        return subprocess.run(
+            # PY= as install.sh passes it; the recipe reads a python failure as "n"
+            ["make", "--no-print-directory", "-s", target,
+             "PY={}".format(sys.executable), "KCONFIG_CONFIG={}".format(config), *extra],
+            cwd=REPO_ROOT, text=True, capture_output=True, check=True,
+        ).stdout.strip()
+
+    def defaults_current(self, config, mtime):
+        """Record config's defaults as recomputed (as olddefconfig does) at mtime"""
+        self.make("kconfig_stamp", config)
+        stamp = config.parent / ".kconfig-stamps" / config.name
+        self.assertTrue(stamp.is_file())
+        os.utime(stamp, (mtime, mtime))
+
     def test_unit_config_is_stale_when_parent_config_is_newer(self):
-        # Future mtimes put both files after every Kconfig source, so only
-        # their order relative to each other decides.
+        # Future mtimes put both after every Kconfig source, so only the parent's
+        # relative to when the unit's defaults were recomputed decides.
         now = time.time()
         unit = self.write(self.root / ".mmu_config_unit0", "CONFIG_MULTI_UNIT=y\n")
         parent = self.write(self.root / ".mmu_config", "CONFIG_MULTI_UNIT=y\n")
 
         def needs_update(parent_mtime, *extra):
-            os.utime(unit, (now + 1000, now + 1000))
+            self.defaults_current(unit, now + 1000)
             os.utime(parent, (parent_mtime, parent_mtime))
             return subprocess.run(
                 # PY= as install.sh passes it; the recipe reads a python failure as "n"
@@ -402,7 +417,7 @@ class TestInstallSh(unittest.TestCase):
                                'CONFIG_PARAM_SYNC_FEEDBACK_BUFFER_NAME="unit0" #~DEFAULT~#\n'
                                + sharer_text)
             os.utime(parent, (now, now))
-            os.utime(sharer, (now + 1000, now + 1000))
+            self.defaults_current(sharer, now + 1000)
             return subprocess.run(
                 ["make", "--no-print-directory", "-s", "kconfig_needs_update",
                  "PY={}".format(sys.executable),
@@ -414,6 +429,27 @@ class TestInstallSh(unittest.TestCase):
         self.assertEqual(needs_update("CONFIG_MMU_HAS_SENSOR_BUFFER_COMPRESSION=y #~DEFAULT~#\n"), "n")
         self.assertIn("# A unit sharing a component owned by a unit refreshed after it",
                       INSTALL_SH.read_text(encoding="utf-8"))
+
+    def test_config_is_stale_until_olddefconfig_has_recomputed_its_defaults(self):
+        # Every file newer than every Kconfig source, so only the stamp can tell
+        now = time.time()
+        config = self.write(self.root / ".mmu_config",
+                            "# CONFIG_MMU_HAS_LEDS is not set #~DEFAULT~#\n")
+        os.utime(config, (now + 1000, now + 1000))
+        self.assertEqual(self.make("kconfig_needs_update", config), "y")    # Never recomputed
+
+        self.defaults_current(config, now + 1000)
+        self.assertEqual(self.make("kconfig_needs_update", config), "n")
+
+        # A hand or scripted edit saves the file but recomputes nothing
+        self.write(config, 'CONFIG_PARAM_NFC_QIDI_FILAMENT_LIST="list.cfg"\n'
+                           "# CONFIG_MMU_HAS_LEDS is not set #~DEFAULT~#\n")
+        os.utime(config, (now + 2000, now + 2000))
+        self.assertEqual(self.make("kconfig_needs_update", config), "y")
+
+        # Defaults recomputed before a Kconfig source last changed
+        self.defaults_current(config, 0)
+        self.assertEqual(self.make("kconfig_needs_update", config), "y")
 
     def test_git_is_isolated_from_developer_configuration(self):
         """Developer git configuration must not affect temporary repos."""

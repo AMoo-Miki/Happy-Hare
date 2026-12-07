@@ -195,7 +195,7 @@ restart_klipper = 0
 .SECONDEXPANSION:
 .DEFAULT_GOAL := build
 .PRECIOUS: $(KCONFIG_CONFIG) $(KCONFIG_CONFIG)_%
-.PHONY: menuconfig install uninstall check_version diff lint spellcheck test console filament_display plot_sync venv installer_venv clean_venv build clean variables python_deps fix_links kconfig_needs_update olddefconfig kconfig_import kconfig_baseline_clean verify_pickle
+.PHONY: menuconfig install uninstall check_version diff lint spellcheck test console filament_display plot_sync venv installer_venv clean_venv build clean variables python_deps fix_links kconfig_needs_update kconfig_stamp olddefconfig kconfig_import kconfig_baseline_clean verify_pickle
 .SECONDARY: \
 	$(call backup_name,$(KLIPPER_CONFIG_HOME)/mmu) \
 	$(call backup_name,$(KLIPPER_CONFIG_HOME)/$(MOONRAKER_CONFIG_FILE)) \
@@ -767,13 +767,22 @@ menuconfig: $(SRC)/installer/Kconfig | python_deps
 # values from, so saving the top level also marks every unit stale. A unit sharing
 # another unit's component is also stale once that owner's saved values differ from
 # the ones it was configured against (shared_components.py).
+#
+# Stale is judged against when olddefconfig last recomputed the config's #~DEFAULT~# values,
+# recorded in a stamp beside it holding the checksum of the file it wrote, not against the
+# config's own mtime: a hand or scripted edit saves the file without recomputing anything, and
+# would otherwise make defaults from older Kconfig sources look current. A config that differs
+# from what olddefconfig wrote (edited, restored, saved by menuconfig) or has no stamp is stale.
+kconfig_stamp_file = $(dir $(KCONFIG_CONFIG)).kconfig-stamps/$(notdir $(KCONFIG_CONFIG))
+
 kconfig_needs_update:
-	$(Q)if [ ! -f "$(KCONFIG_CONFIG)" ]; then \
+	$(Q)if [ ! -f "$(KCONFIG_CONFIG)" ] || [ ! -f "$(kconfig_stamp_file)" ] || \
+	   [ "$$(cksum < "$(KCONFIG_CONFIG)")" != "$$(cat "$(kconfig_stamp_file)")" ]; then \
 		echo y; \
 		exit 0; \
 	fi; \
 	for f in $(kconfig_sources) $(KCONFIG_PARENT); do \
-		[ "$$f" -nt "$(KCONFIG_CONFIG)" ] && { echo y; exit 0; }; \
+		[ "$$f" -nt "$(kconfig_stamp_file)" ] && { echo y; exit 0; }; \
 	done; \
 	if [ -n "$(KCONFIG_PARENT)" ]; then \
 		$(PY) -m shared_components stale "$(KCONFIG_CONFIG)" "$(KCONFIG_PARENT)" 2>/dev/null || echo n; \
@@ -784,6 +793,16 @@ kconfig_needs_update:
 olddefconfig: | python_deps
 	$(Q)$(PY) -m olddefconfig $(SRC)/installer/Kconfig >/dev/null
 	$(Q)touch "$(KCONFIG_CONFIG)"
+	$(record_kconfig_stamp)
+
+# Record that the defaults in KCONFIG_CONFIG are current (see kconfig_needs_update)
+kconfig_stamp:
+	$(record_kconfig_stamp)
+
+define record_kconfig_stamp
+$(Q)mkdir -p "$(dir $(kconfig_stamp_file))"
+$(Q)cksum < "$(KCONFIG_CONFIG)" > "$(kconfig_stamp_file)"
+endef
 
 # Interactive Refresh: report .cfg values menuconfig doesn't show to HH_IMPORT_REPORT and
 # save the menuconfig baseline, or with HH_IMPORT_APPLY import those reported. A unit's
