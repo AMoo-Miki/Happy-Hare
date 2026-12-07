@@ -405,11 +405,22 @@ class MmuController(MmuFilamentMovement):
                     self.log_info(f"Filament detected in gate {validated_gate}")
                     self._set_gate_selected(validated_gate)
 
-                # Sanity check filament pos based only on non-intrusive tests and recover if necessary
+                # Sanity check filament pos based only on non-intrusive tests and recover if necessary.
+                # Sensors after the bowden all seeing filament suggest it is loaded, but an extruder
+                # entry sensor sits before the gears, so on its own it can't overrule a recorded
+                # unload: a bypass unload leaves the free end in it for the user to pull out. Only
+                # a toolhead sensor, past the gears, proves the filament is in the extruder
+                persisted_unloaded = self.filament_pos == FILAMENT_POS_UNLOADED
+                past_gears = self.sensor_manager.check_sensor(SENSOR_TOOLHEAD)
+
                 if self.sensor_manager.check_all_sensors_after(
                     FILAMENT_POS_END_BOWDEN, self.gate_selected
-                ):
+                ) and (not persisted_unloaded or past_gears):
                     self.set_filament_pos_state(FILAMENT_POS_LOADED, silent=True)
+
+                elif persisted_unloaded and self.gate_selected == TOOL_GATE_BYPASS and not past_gears:
+                    # The bypass has no gate to park at: filament short of the gears is unloaded
+                    pass
 
                 elif (
                     (self.filament_pos == FILAMENT_POS_LOADED and
