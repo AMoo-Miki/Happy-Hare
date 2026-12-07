@@ -119,6 +119,44 @@ class GripCheckCases:
         self.assertEqual(self.mmu.filament_pos, FILAMENT_POS_LOADED)
 
 
+class TestShortMoveOverALongBowden(ExtruderLoadTestCase):
+    # QIDI Box on a Plus4: the encoder is the hub's motion sensor at the far end of the bowden,
+    # with no buffer to confirm the grip and no toolhead sensor. A 62mm cut fragment in the
+    # hotend leaves only 8mm to load, of which the encoder saw a single 3mm pulse (mmu.log)
+    PROFILE = 'qidi_plus4'
+    SHORT = 'Skipping encoder check'
+
+    def leave_fragment(self, length):
+        self.mmu.mmu_unit().extruder_wrapper.set_filament_cut_fragment(length, 'FF0000')
+
+    def test_short_move_behind_a_fragment_loads_without_an_encoder_reading(self):
+        self.leave_fragment(62.)
+        tw = self.mmu.mmu_unit().toolhead_wrapper.p
+        move = tw.toolhead_extruder_to_nozzle - 62. - tw.toolhead_residual_filament - tw.toolhead_ooze_reduction
+        self.assertGreater(move, 0.)
+        self.assertLessEqual(move, self.mmu.mmu_unit().p.encoder_move_step_size)
+
+        # Less than the no-movement check accepts (as the single pulse was on the printer)
+        console = self.load_with_encoder_reading(0.0)
+        self.assertEqual(len(self.nozzle_move_lengths), 1)
+        self.assertAlmostEqual(self.nozzle_move_lengths[0], move, places=1)
+        self.assertIn(self.SHORT, console)
+        self.assertEqual(self.nozzle_failures(), [])
+        self.assertEqual(self.mmu.filament_pos, FILAMENT_POS_LOADED)
+
+    def test_full_length_move_still_fails_without_encoder_movement(self):
+        console = self.load_with_encoder_reading(0.0)
+        self.assertGreater(self.nozzle_move_lengths[0], self.mmu.mmu_unit().p.encoder_move_step_size)
+        self.assertNotIn(self.SHORT, console)
+        self.assertTrue(self.nozzle_failures('any movement'), self.hh.errors)
+        self.assertNotEqual(self.mmu.filament_pos, FILAMENT_POS_LOADED)
+
+    def test_full_length_move_still_fails_on_a_shortfall(self):
+        self.load_with_encoder_reading(0.1)
+        self.assertTrue(self.nozzle_failures('sufficient movement'), self.hh.errors)
+        self.assertNotEqual(self.mmu.filament_pos, FILAMENT_POS_LOADED)
+
+
 class TestCompressionBuffer(GripCheckCases, ExtruderLoadTestCase):
     # BoxTurtle two-switch buffer + encoder, homing to the extruder via compression
     PROFILE = 'encoder'

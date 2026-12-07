@@ -1982,7 +1982,14 @@ class MmuFilamentMovement:
             # Encoder based validation test to validate the filament was picked up by extruder.
             # This runs if we are short of deterministic sensors and test makes sense. If the buffer
             # already confirmed grip only the no-movement test applies because buffer play can mask
-            # a shortfall
+            # a shortfall.
+            #
+            # The move is synced, so the gear drives filament past the encoder whether or not the
+            # extruder grips: a failed grip only shows once the push has used up the slack of the
+            # bowden between them. A move no longer than 'encoder_move_step_size', the shortest
+            # move the encoder validates elsewhere (e.g. the final unload retraction), is lost in
+            # that slack and in the encoder's resolution, so its reading can't fail the load. A cut
+            # fragment in the hotend is what usually leaves the move this short
             if (
                 self.gate_selected != TOOL_GATE_BYPASS
                 and self.can_use_encoder()
@@ -1993,10 +2000,9 @@ class MmuFilamentMovement:
                     f"Total measured movement: {measured:.1f}mm, "
                     f"total delta: {delta:.1f}mm"
                 )
+                long_enough = length > u.p.encoder_move_step_size
 
-                if measured < self.encoder().movement_min() and (
-                    not grip_validated or length > u.p.encoder_move_step_size
-                ):
+                if measured < self.encoder().movement_min() and long_enough:
                     raise MmuError(
                         "Move to nozzle failed (encoder didn't sense any "
                         "movement). Extruder may not have picked up "
@@ -2006,6 +2012,13 @@ class MmuFilamentMovement:
 
                 elif grip_validated:
                     self.log_debug("Skipping encoder shortfall check: extruder grip confirmed by sync-feedback buffer")
+
+                elif not long_enough:
+                    self.log_debug(
+                        f"Skipping encoder check: the {length:.1f}mm move is no longer than "
+                        f"'encoder_move_step_size' ({u.p.encoder_move_step_size:.1f}mm), too short "
+                        "to tell an extruder grip from bowden slack"
+                    )
 
                 elif delta > length * (
                     u.p.toolhead_move_error_tolerance / 100.0
