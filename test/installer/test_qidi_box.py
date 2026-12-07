@@ -1,6 +1,8 @@
 # QIDI Box Kconfig profile and rendering tests.
 
+import os
 import re
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -539,6 +541,59 @@ class TestQidiBoxSerialDefault(unittest.TestCase):
     def test_without_a_klipper_device_the_user_enters_one(self):
         self.assertEqual(self._default_device(self.CARTOGRAPHER),
                          "CHOICE_MMU_SERIAL_DEVICE_OTHER")
+
+
+class TestQidiBoxGateLightsUpgrade(unittest.TestCase):
+    """An existing QIDI Box install upgraded (refresh mode keeps everything below the
+    EXCLUDE FROM CONFIG BUILDER line verbatim) must end with every [led] its [mmu_leds]
+    names, and keep the user's own misc hardware."""
+
+    EXCLUDE = ("# EXCLUDE FROM CONFIG BUILDER -- IMPORTANT do not alter or remove this line. "
+               "Config below is never upgraded\n")
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.source = os.path.join(self.tmp.name, "mmu_hardware_unit0.cfg")
+        self.dest = os.path.join(self.tmp.name, "out", "mmu_hardware_unit0.cfg")
+        os.makedirs(os.path.dirname(self.dest))
+        with cfg._env(cfg._SINGLE_UNIT_ENV):
+            self.kconfig = cfg._kconfig("qidi-led-upgrade", {"MMU_TYPE_QIDI_BOX_1_0": True})
+
+    def build(self, installed, mode="refresh"):
+        from installer import build
+        from installer.parser import ConfigBuilder
+        with open(self.source, "w") as f:
+            f.write(installed)
+        env = dict(cfg._SINGLE_UNIT_ENV, OUT=os.path.dirname(self.dest), F_CFG_UPGRADE_MODE=mode)
+        with cfg._env(env), cfg._chdir(cfg.REPO_ROOT):
+            build.build_config_file("config/base/mmu_hardware.cfg", self.dest,
+                                    self.kconfig, [self.source], {})
+        with open(self.dest) as f:
+            text = f.read()
+        return ConfigBuilder(self.dest), text
+
+    def test_lights_added_by_an_upgrade_are_defined(self):
+        # Installed before the Box had gate lights: no LEDs, and the user's own hardware
+        built, text = self.build(
+            "[mmu_machine]\nunits: unit0\n\n" + self.EXCLUDE +
+            "[temperature_sensor my_chamber]\nsensor_type: Generic 3950\nsensor_pin: unit0:PA0\n")
+        names = re.findall(r"led:(\w+)", built.get("mmu_leds unit0", "exit_leds"))
+        self.assertEqual(names, ["unit0_gate%d" % g for g in range(4)])
+        included = built.sections(scope="included")
+        for name in names:
+            with self.subTest(led=name):
+                self.assertIn("led %s" % name, included)
+                self.assertEqual(text.count("[led %s]" % name), 1)
+        self.assertTrue(built.has_section("temperature_sensor my_chamber"))
+        self.assertEqual(built.get("temperature_sensor my_chamber", "sensor_pin"), "unit0:PA0")
+
+    def test_a_fresh_install_defines_each_light_once(self):
+        built, text = self.build("", mode="replace")
+        for gate in range(4):
+            with self.subTest(gate=gate):
+                self.assertEqual(text.count("[led unit0_gate%d]" % gate), 1)
+                self.assertIn("led unit0_gate%d" % gate, built.sections(scope="included"))
 
 
 if __name__ == "__main__":
