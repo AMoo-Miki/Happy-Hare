@@ -1973,8 +1973,6 @@ class MmuFilamentMovement:
             self.log_debug("Loading last %.1fmm to the nozzle..." % length)
             _,_,measured,delta = self.move_filament("Loading filament to nozzle", length, speed=speed, motor=motor, wait=True)
 
-            # The fragment has joined the melt. Its color stays until the purge
-            u.extruder_wrapper.set_filament_cut_fragment(0., u.extruder_wrapper.filament_remaining_color)
             if not unretract_on_restore:
                 self._set_park_retracted_length(0.)
                 self._persist_park_retraction()
@@ -2021,6 +2019,11 @@ class MmuFilamentMovement:
                         "homing sensor.",
                         hint=f"Check the extruder gears gripped the filament from {self.gate_name()}, " + HINT_RELOAD
                     )
+
+            # Only a validated load has taken up the fragment. A failed one may never have reached
+            # it, so it stays recorded and the retry still stops short of it and purges it. Its
+            # color stays until the purge
+            u.extruder_wrapper.set_filament_cut_fragment(0., u.extruder_wrapper.filament_remaining_color)
 
             # Adjust filament tension
             if (

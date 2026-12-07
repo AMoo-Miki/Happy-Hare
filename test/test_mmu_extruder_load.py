@@ -5,6 +5,9 @@
 # When the buffer's own grip check (toolhead_entry_tension_test) has confirmed the extruder
 # is pulling, only the shortfall test is skipped: no movement at all still fails the load.
 #
+# A cut fragment left in the hotend is only taken up by a load that passes this validation, so
+# a failed load keeps it for the retry.
+#
 #   ./venv/bin/python -m unittest test.test_mmu_extruder_load
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
@@ -130,6 +133,44 @@ class TestProportionalBuffer(GripCheckCases, ExtruderLoadTestCase):
     PROFILE = 'quattrobox_v2'
     SESSION_KWARGS = {'virtual_nfc': True}
     GRIP_CHECK = 'extruder grip confirmed'
+
+
+class TestCutFragmentSurvivesFailedLoad(ExtruderLoadTestCase):
+    # QIDI Box on a Plus4: the hub's motion sensor is the encoder, no buffer, no toolhead sensor,
+    # so the encoder alone validates the final move. A cut before the extruder left a fragment in
+    # the hotend, which shortens that move and is purged once the load completes
+    PROFILE = 'qidi_plus4'
+    FRAGMENT = 30.0     # Leaves a final move long enough for the encoder check to apply
+
+    def setUp(self):
+        super().setUp()
+        self.extruder = self.mmu.mmu_unit().extruder_wrapper
+        self.extruder.set_filament_cut_fragment(self.FRAGMENT, 'FF0000')
+
+    def persisted_fragment(self):
+        from extras.mmu.mmu_constants import VARS_MMU_FILAMENT_CUT_FRAGMENT
+        return self.mmu.var_manager.get(VARS_MMU_FILAMENT_CUT_FRAGMENT, None, self.extruder.name)
+
+    def expected_nozzle_move(self):
+        tw = self.mmu.mmu_unit().toolhead_wrapper.p
+        return (tw.toolhead_extruder_to_nozzle - self.FRAGMENT
+                - tw.toolhead_residual_filament - tw.toolhead_ooze_reduction)
+
+    def test_failed_final_move_keeps_the_fragment(self):
+        self.load_with_encoder_reading(0.0)
+        self.assertTrue(self.nozzle_failures('any movement'), self.hh.errors)
+        self.assertNotEqual(self.mmu.filament_pos, FILAMENT_POS_LOADED)
+        # Still there to shorten the retry and to be purged by it, after a restart too
+        self.assertEqual(self.extruder.filament_cut_fragment, self.FRAGMENT)
+        self.assertEqual(self.persisted_fragment(), self.FRAGMENT)
+
+    def test_completed_load_stops_short_of_the_fragment_and_clears_it(self):
+        self.load_with_encoder_reading(1.0)
+        self.assertEqual(self.nozzle_failures(), [])
+        self.assertEqual(self.mmu.filament_pos, FILAMENT_POS_LOADED)
+        self.assertAlmostEqual(self.nozzle_move_lengths[0], self.expected_nozzle_move(), places=1)
+        self.assertEqual(self.extruder.filament_cut_fragment, 0.)
+        self.assertEqual(self.persisted_fragment(), 0)
 
 
 if __name__ == '__main__':
