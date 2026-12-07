@@ -793,6 +793,15 @@ if MMU_HAS_LEDS
       string
       default ""
 
+    # The LED sections ([led], [neopixel]) of a board with its own LED hardware
+    # (CUSTOM_LED_SETUP), rendered with [mmu_leds] above the config builder's
+    # exclusion line. Not in PARAM_MISC_HARDWARE: that renders below the line,
+    # which an upgrade never rewrites, so an existing install would get an
+    # [mmu_leds] naming sections it never received
+    config PARAM_LED_HARDWARE
+      string
+      default ""
+
     comment "_"
 
   endmenu

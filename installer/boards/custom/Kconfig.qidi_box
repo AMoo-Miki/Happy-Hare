@@ -235,6 +235,9 @@ white_pin: $(MCU_NAME):PC4\n\
 red_pin: $(MCU_NAME):PC5\n\
 \n\
 
+  # Rendered with the LED config, which an upgrade keeps current (see PARAM_LED_HARDWARE)
+  config PARAM_LED_HARDWARE
+    default "$(ml,$(mh_led_qidi_box))"
   config PARAM_EXIT_LEDS
     default "led:$(UNIT_NAME)_gate0 (1); led:$(UNIT_NAME)_gate1 (1); led:$(UNIT_NAME)_gate2 (1); led:$(UNIT_NAME)_gate3 (1)"
   config PARAM_LED_COLOR_MODE
@@ -348,8 +351,8 @@ layers    : blink 0.5 0.5 top (1$(comma) 0$(comma) 0$(comma) 0)\n\
 )"
 
   config PARAM_MISC_HARDWARE
-    default "$(ml,$(mh_led_qidi_box)$(mh_nfc_reader_qidi_box)$(mh_heater_qidi_box)$(mh_heater_fan_qidi_box)$(mh_controller_fan_qidi_box)heater: $(UNIT_NAME)_heater\n)" if MMU_HAS_HEATER && MMU_HAS_ENVIRONMENT_SENSOR
-    default "$(ml,$(mh_led_qidi_box)$(mh_nfc_reader_qidi_box)$(mh_controller_fan_qidi_box))"
+    default "$(ml,$(mh_nfc_reader_qidi_box)$(mh_heater_qidi_box)$(mh_heater_fan_qidi_box)$(mh_controller_fan_qidi_box)heater: $(UNIT_NAME)_heater\n)" if MMU_HAS_HEATER && MMU_HAS_ENVIRONMENT_SENSOR
+    default "$(ml,$(mh_nfc_reader_qidi_box)$(mh_controller_fan_qidi_box))"
 
   # The dryer's AHT sensor: hardware i2c3, SCL PA8 / SDA PC9 (QIDI's own config uses it)
   i2c_board       := BOARD_TYPE_QIDI_BOX_2_0
