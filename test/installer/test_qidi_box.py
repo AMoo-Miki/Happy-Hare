@@ -470,6 +470,15 @@ class TestQidiBoxDryerHardware(unittest.TestCase):
         sensor = dict(parser.items("temperature_sensor unit0_Env"))
         self.assertEqual(sensor["aht10_report_time"], "5")
 
+    def test_environment_sensor_is_on_the_hardware_i2c3_bus(self):
+        # QIDI's firmware has no i2c_set_sw_bus, so software i2c on PA8/PC9 is deprecated there
+        parser, _ = self._render()
+        sensor = dict(parser.items("temperature_sensor unit0_Env"))
+        self.assertEqual(sensor["i2c_mcu"], "unit0")
+        self.assertEqual(sensor["i2c_bus"], "i2c3")
+        self.assertNotIn("i2c_software_scl_pin", sensor)
+        self.assertNotIn("i2c_software_sda_pin", sensor)
+
     def test_no_dryer_hardware_without_its_heater_or_sensor(self):
         for syms in ({"MMU_HAS_HEATER": False}, {"MMU_HAS_ENVIRONMENT_SENSOR": False}):
             with self.subTest(**syms):
