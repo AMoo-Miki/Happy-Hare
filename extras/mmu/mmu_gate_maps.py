@@ -680,6 +680,8 @@ class MmuGateMaps:
         self.slicer_color_rgb = [(0.,0.,0.)] * self.num_gates
         for tool_key, tool_value in self.slicer_tool_map['tools'].items():
             tool = int(tool_key)
+            if tool >= self.num_gates:
+                continue # The bypass tool (slicer_bypass_tool) has no gate
             gate = self.ttg_map[tool]
             self.slicer_color_rgb[gate] = MmuColorUtils.color_to_rgb_tuple(tool_value['color'])
         self.update_t_macros()

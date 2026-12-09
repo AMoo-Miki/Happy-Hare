@@ -75,16 +75,18 @@ class MmuSlicerToolMapCommand(BaseCommand):
         purge_map = bool(gcmd.get_int('PURGE_MAP', 0, minval=0, maxval=1))
         sparse_purge_map = bool(gcmd.get_int('SPARSE_PURGE_MAP', 0, minval=0, maxval=1))
         reset = bool(gcmd.get_int('RESET', 0, minval=0, maxval=1))
-        initial_tool = gcmd.get_int('INITIAL_TOOL', None, minval=0, maxval=mmu.num_gates - 1)
+        bypass_tool = mmu.bypass_tool()
+        num_tools = mmu.num_gates + (1 if bypass_tool >= 0 else 0)
+        initial_tool = gcmd.get_int('INITIAL_TOOL', None, minval=0, maxval=num_tools - 1)
         total_toolchanges = gcmd.get_int('TOTAL_TOOLCHANGES', None, minval=0)
-        tool = gcmd.get_int('TOOL', -1, minval=0, maxval=mmu.num_gates - 1)
+        tool = gcmd.get_int('TOOL', -1, minval=0, maxval=num_tools - 1)
         material = gcmd.get('MATERIAL', "unknown")
         color = gcmd.get('COLOR', "").lower()
         name = gcmd.get('NAME', "")  # Filament name
         temp = gcmd.get_int('TEMP', 0, minval=0)
         used = bool(gcmd.get_int('USED', 1, minval=0, maxval=1))  # Is used in print
         purge_volumes = gcmd.get('PURGE_VOLUMES', "")
-        num_slicer_tools = gcmd.get_int('NUM_SLICER_TOOLS', mmu.num_gates, minval=1, maxval=mmu.num_gates)
+        num_slicer_tools = gcmd.get_int('NUM_SLICER_TOOLS', mmu.num_gates, minval=1, maxval=num_tools)
         automap_strategy = gcmd.get('AUTOMAP', None)
         skip_automap = gcmd.get_int('SKIP_AUTOMAP', None, minval=0, maxval=1)
 
@@ -104,7 +106,7 @@ class MmuSlicerToolMapCommand(BaseCommand):
             mmu.gate_maps.slicer_tool_map['tools'][str(tool)] = {'color': color, 'material': material, 'temp': temp, 'name': name, 'in_use': used}
             if used:
                 mmu.gate_maps.slicer_tool_map['referenced_tools'] = sorted(set(mmu.gate_maps.slicer_tool_map['referenced_tools'] + [tool]))
-                if not mmu.gate_maps.slicer_tool_map.get('skip_automap', False) and automap_strategy and automap_strategy != AUTOMAP_NONE:
+                if tool != bypass_tool and not mmu.gate_maps.slicer_tool_map.get('skip_automap', False) and automap_strategy and automap_strategy != AUTOMAP_NONE:
                     mmu.gate_maps.automap_gate(tool, automap_strategy)
             if color:
                 mmu.gate_maps.update_slicer_color_rgb()
@@ -160,7 +162,8 @@ class MmuSlicerToolMapCommand(BaseCommand):
                 msg += " (Purge volume map loaded)\n" if colors > 1 and have_purge_map else "\n"
                 for t, params in mmu.gate_maps.slicer_tool_map['tools'].items():
                     if params['in_use'] or detail:
-                        msg += "T%d (gate %d, %s, %s, %d%sC)" % (int(t), mmu.ttg_map[int(t)], params['material'], params['color'], params['temp'], UI_DEGREE)
+                        where = "bypass" if int(t) == bypass_tool else "gate %d" % mmu.ttg_map[int(t)]
+                        msg += "T%d (%s, %s, %s, %d%sC)" % (int(t), where, params['material'], params['color'], params['temp'], UI_DEGREE)
                         msg += " Not used\n" if detail and not params['in_use'] else "\n"
                 if mmu.gate_maps.slicer_tool_map.get('initial_tool') is not None:
                     msg += "Initial Tool: T%d" % mmu.gate_maps.slicer_tool_map['initial_tool']
