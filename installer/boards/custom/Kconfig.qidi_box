@@ -79,12 +79,12 @@ if BOARD_TYPE_QIDI_BOX_2_0
     default "!THR:PA1"
 
 
-  # The dryer's AHT sensor is wired to PA8/PC9. Mainline Klipper names that
-  # hardware bus "i2c3" on the STM32F4, not the generic default
-  # i2c2_PB10_PB11 (which would fail with "Unknown i2c_bus"), so the board
-  # drives it as software i2c on the same pins.
+  # The dryer's AHT sensor is wired to PA8/PC9, the STM32F4's hardware bus
+  # "i2c3" (offered below), as QIDI's own config uses it. Software i2c on these
+  # pins needs the MCU's i2c_set_sw_bus, which the Box's QIDI firmware lacks, so
+  # Klipper warns about deprecated code. The pins stay for a software choice.
   choice CHOICE_ENVIRONMENT_SENSOR_I2C_BUS_TYPE
-    default CHOICE_ENVIRONMENT_SENSOR_I2C_SOFTWARE
+    default CHOICE_ENVIRONMENT_SENSOR_I2C_HARDWARE
   endchoice
   config PIN_ENVIRONMENT_SENSOR_I2C_SCL
     default "$(MCU_NAME):PA8"
