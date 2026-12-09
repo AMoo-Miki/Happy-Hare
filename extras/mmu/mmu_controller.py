@@ -271,6 +271,7 @@ class MmuController(MmuFilamentMovement):
         self.nfc_lookup_timeout_timer = self.reactor.register_timer(self._nfc_lookup_timeout_handler, self.reactor.NEVER)
         self._pending_warn_timer = self.reactor.register_timer(self._pending_warn_handler, self.reactor.NEVER)
         self._clear_saved_toolhead_position()
+        self.register_bypass_tool_command()
 
         # This is a bit naughty to register commands here but I need to make sure we are the outermost wrapper
         try:
@@ -873,6 +874,7 @@ class MmuController(MmuFilamentMovement):
             'print_state': self.psm.print_state,
             'unit': self.unit_selected,
             'tool': self.tool_selected,
+            'bypass_tool': self.bypass_tool(),
             'gate': self._next_gate if self._next_gate is not None else self.gate_selected,
             'active_filament': self.active_filament,
             'num_toolchanges': self.num_toolchanges,
@@ -3521,6 +3523,35 @@ class MmuController(MmuFilamentMovement):
                 state['wrapper'].residual_heating_failed = False
 
 
+    def bypass_tool(self):
+        """
+        The slicer tool that selects the bypass when slicer_bypass_tool is set: the one past the
+        last gate, so the slicer's next filament after the gates is the bypass. Otherwise -1
+        """
+        return self.num_gates if self.p.slicer_bypass_tool else -1
+
+
+    def register_bypass_tool_command(self):
+        """
+        Registers T<bypass_tool>, the slicer's command for the bypass. The installer only creates
+        Tx macros for gates, and a config that defines the command itself keeps its own
+        """
+        tool = self.bypass_tool()
+        cmd = "T%d" % tool
+        if tool < 0 or cmd in self.gcode.ready_gcode_handlers:
+            return
+        self.gcode.register_command(
+            cmd,
+            lambda gcmd: self.gcode.run_script_from_command("MMU_CHANGE_TOOL TOOL=%d" % tool),
+            desc="Change to the bypass"
+        )
+
+
+    def slicer_tool_to_mmu_tool(self, tool):
+        """Maps the bypass tool to TOOL_GATE_BYPASS; any other tool is unchanged"""
+        return TOOL_GATE_BYPASS if tool >= 0 and tool == self.bypass_tool() else tool
+
+
     def selected_tool_string(self, tool=None):
         if tool is None:
             tool = self.tool_selected
@@ -3799,6 +3830,29 @@ class MmuController(MmuFilamentMovement):
 
         finally:
             self.toolchange_purge_volume = self._slicer_purge_volume = self._material_purge_volume = 0.
+
+
+    def _select_and_load_bypass(self, purge=None):
+        """Selects the bypass and loads its filament into the extruder, as MMU_LOAD does for the bypass"""
+        try:
+            self.log_debug('Loading bypass...')
+            self.select_bypass()
+            if self.sensor_manager.check_sensor(SENSOR_EXTRUDER_ENTRY) is False:
+                # Nothing drives bypass filament, so it must be fed to the extruder by hand
+                raise MmuError("Bypass is empty. Feed its filament to the extruder, then run T%d and resume" % self.bypass_tool())
+            self.toolchange_purge_volume, self._slicer_purge_volume, self._material_purge_volume = self._calc_purge_volume(self._last_tool, TOOL_GATE_BYPASS)
+            self.load_sequence(bowden_move=0., extruder_only=True, purge=purge)
+        finally:
+            self.toolchange_purge_volume = self._slicer_purge_volume = self._material_purge_volume = 0.
+
+
+    def _unload_bypass(self, form_tip=None):
+        """Unloads the bypass filament from the extruder, as MMU_UNLOAD does for the bypass"""
+        self.log_debug("Unloading bypass")
+        self._set_last_tool(TOOL_GATE_BYPASS)
+        self.set_filament_pos_state(FILAMENT_POS_IN_EXTRUDER, silent=True) # Ensure tool tip is performed
+        self.unload_sequence(bowden_move=0., form_tip=form_tip, extruder_only=True)
+        self.set_filament_pos_state(FILAMENT_POS_UNLOADED)
 
 
     def _calc_purge_volume(self, from_tool, to_tool, from_material=None):

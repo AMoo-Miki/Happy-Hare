@@ -64,7 +64,9 @@ class MmuChangeToolCommand(BaseCommand):
         mmu = self.mmu
 
         if self.check_if_disabled(): return
-        if self.check_if_bypass(): return
+        bypass_tool = mmu.bypass_tool()
+        if bypass_tool < 0 and self.check_if_bypass(): return
+        max_tool = bypass_tool if bypass_tool >= 0 else mmu.num_gates - 1
 
         # Ensure full calibration before we allow this command to run
         for u in mmu.mmu_machine.units:
@@ -120,7 +122,7 @@ class MmuChangeToolCommand(BaseCommand):
         match = re.match(r'[Tt](\d{1,3})$', cmd)
         if match:
             tool = int(match.group(1))
-            if tool < 0 or tool > mmu.num_gates - 1:
+            if tool < 0 or tool > max_tool:
                 raise gcmd.error("Invalid tool")
         else:
             # Special case for UI driven change tool where gate is chosen
@@ -143,7 +145,12 @@ class MmuChangeToolCommand(BaseCommand):
                     tool = possible_tools[0]
 
             if tool is None:
-                tool = gcmd.get_int('TOOL', minval=0, maxval=mmu.num_gates - 1)
+                tool = gcmd.get_int('TOOL', minval=0, maxval=max_tool)
+
+        slicer_tool = tool
+        tool = mmu.slicer_tool_to_mmu_tool(tool)
+        to_bypass = (tool == TOOL_GATE_BYPASS)
+        target_gate = TOOL_GATE_BYPASS if to_bypass else mmu.ttg_map[tool]
 
         toolchange_succeeded = False
         try:
@@ -181,7 +188,7 @@ class MmuChangeToolCommand(BaseCommand):
                         # Check if we are already loaded
                         if (
                             tool == mmu.tool_selected and
-                            mmu.ttg_map[tool] == mmu.gate_selected and
+                            target_gate == mmu.gate_selected and
                             mmu.filament_pos == FILAMENT_POS_LOADED
                         ):
                             mmu.log_always("Tool %s is already loaded" % mmu.selected_tool_string(tool))
@@ -204,7 +211,7 @@ class MmuChangeToolCommand(BaseCommand):
                         mmu.log_always(msg)
 
                         # Check if new tool is mapped to current gate
-                        if mmu.ttg_map[tool] == mmu.gate_selected and mmu.filament_pos == FILAMENT_POS_LOADED:
+                        if not to_bypass and target_gate == mmu.gate_selected and mmu.filament_pos == FILAMENT_POS_LOADED:
                             mmu.select_tool(tool)
                             mmu._note_toolchange(mmu.selected_tool_string(tool))
                             toolchange_succeeded = True
@@ -246,13 +253,26 @@ class MmuChangeToolCommand(BaseCommand):
 
                         # Load attempts
                         attempts = 2 if mmu.p.retry_tool_change_on_error and (mmu.is_printing() or standalone) else 1 # TODO Replace with inattention timer
+                        if to_bypass or mmu.gate_selected == TOOL_GATE_BYPASS:
+                            attempts = 1 # The bypass has no MMU drive, so a retry can't recover its filament
                         try:
                             for i in range(attempts):
                                 try:
                                     with mmu._wrap_residual_heating(do_purge):
-                                        if mmu.filament_pos != FILAMENT_POS_UNLOADED:
+                                        if mmu.gate_selected == TOOL_GATE_BYPASS and mmu.filament_pos != FILAMENT_POS_UNLOADED:
+                                            mmu._unload_bypass(form_tip=do_form_tip)
+                                            if not to_bypass:
+                                                # Its filament still fills the path to the toolhead and no MMU motor can pull it back
+                                                raise MmuError(
+                                                    "Bypass unloaded. Pull its filament out of the toolhead path, "
+                                                    "then run T%d and resume" % slicer_tool
+                                                )
+                                        elif mmu.filament_pos != FILAMENT_POS_UNLOADED:
                                             mmu._unload_tool(form_tip=do_form_tip, prev_tool=prev_tool)
-                                        mmu._select_and_load_tool(tool, purge=do_purge)
+                                        if to_bypass:
+                                            mmu._select_and_load_bypass(purge=do_purge)
+                                        else:
+                                            mmu._select_and_load_tool(tool, purge=do_purge)
                                     break
                                 except MmuError as ee:
                                     if i == attempts - 1:
@@ -263,7 +283,7 @@ class MmuChangeToolCommand(BaseCommand):
 
                             mmu._track_swap_completed()
                             if mmu.p.log_m117_messages:
-                                mmu.gcode.run_script_from_command("M117 T%s" % tool)
+                                mmu.gcode.run_script_from_command("M117 T%s" % slicer_tool)
                         finally:
                             mmu._track_time_end('total')
 

@@ -46,6 +46,7 @@
 #   PARAM_BYPASS_AUTOLOAD
 #   PARAM_BYPASS_RUNOUT
 #   PARAM_EXTRUDER_ONLY_MACROS
+#   PARAM_SLICER_BYPASS_TOOL
 
 # Statistics table tokens known to the MMU_STATS console table
 console_stat_column := (pre_unload|form_tip|unload|post_unload|pre_load|load|purge|post_load|total)
@@ -570,6 +571,16 @@ menu "Global software options"
       Extruder-only and bypass loads purge, and their unloads form or cut a tip, but by default they
       skip the pre-load and pre-unload sequence macros, so they don't park. 1 runs those macros for
       them too, so they park where full loads and unloads do (e.g. over a purge chute)
+
+  config PARAM_SLICER_BYPASS_TOOL
+    boolint "Let the slicer select the bypass as the tool after the last gate?"
+    default 0
+    help
+      1 makes the tool one past the last gate (T4 with 4 gates) the bypass, so a slicer's next filament
+      after the gates prints from the bypass. Changing to it unloads the gate and loads the bypass into
+      the extruder. Changing from it to a gate unloads the bypass and pauses, so its filament can be
+      pulled out of the toolhead path. A loaded bypass also stays loaded at print end
+      (unload_tool). Clients read the tool number from printer.mmu.bypass_tool (-1 when off)
 
 
 # -------------------------------------
