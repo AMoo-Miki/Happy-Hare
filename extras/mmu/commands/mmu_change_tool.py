@@ -253,20 +253,21 @@ class MmuChangeToolCommand(BaseCommand):
 
                         # Load attempts
                         attempts = 2 if mmu.p.retry_tool_change_on_error and (mmu.is_printing() or standalone) else 1 # TODO Replace with inattention timer
-                        if to_bypass or mmu.gate_selected == TOOL_GATE_BYPASS:
+                        if bypass_tool >= 0 and (to_bypass or mmu.gate_selected == TOOL_GATE_BYPASS):
                             attempts = 1 # The bypass has no MMU drive, so a retry can't recover its filament
                         try:
                             for i in range(attempts):
                                 try:
                                     with mmu._wrap_residual_heating(do_purge):
-                                        if mmu.gate_selected == TOOL_GATE_BYPASS and mmu.filament_pos != FILAMENT_POS_UNLOADED:
-                                            mmu._unload_bypass(form_tip=do_form_tip)
-                                            if not to_bypass:
-                                                # Its filament still fills the path to the toolhead and no MMU motor can pull it back
-                                                raise MmuError(
-                                                    "Bypass unloaded. Pull its filament out of the toolhead path, "
-                                                    "then run T%d and resume" % slicer_tool
-                                                )
+                                        bypass_selected = bypass_tool >= 0 and mmu.gate_selected == TOOL_GATE_BYPASS
+                                        if bypass_selected and not to_bypass:
+                                            mmu._clear_bypass_for_gate(slicer_tool, form_tip=do_form_tip)
+                                        elif bypass_selected and mmu.filament_pos != FILAMENT_POS_UNLOADED:
+                                            # Cutting and reloading would leave the stub above the gears and report a false load
+                                            raise MmuError(
+                                                "Bypass filament state is uncertain. Check the bypass filament, run MMU_RECOVER, "
+                                                "then run T%d and resume" % slicer_tool
+                                            )
                                         elif mmu.filament_pos != FILAMENT_POS_UNLOADED:
                                             mmu._unload_tool(form_tip=do_form_tip, prev_tool=prev_tool)
                                         if to_bypass:

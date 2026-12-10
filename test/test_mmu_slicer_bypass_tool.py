@@ -15,6 +15,7 @@ from test.hh import profiles, session
 logging.getLogger().setLevel(logging.CRITICAL)
 
 FILAMENT_POS_UNLOADED = 0
+FILAMENT_POS_IN_EXTRUDER = 9
 FILAMENT_POS_LOADED = 10
 TOOL_GATE_BYPASS = -2
 TIP_AT_GATE = -40.0
@@ -63,6 +64,30 @@ class SlicerBypassCase(unittest.TestCase):
             with self.hh.quiet_sensors():
                 self.hh.sensor('extruder').set(True)
         self.mmu.select_bypass = select_and_feed
+
+    def set_entry_sensor(self, value):
+        with self.hh.quiet_sensors():
+            self.hh.sensor('extruder').set(value)
+
+    def count_bypass_unloads(self):
+        """Counts bypass unloads (each one fires the cutter on this toolhead)"""
+        calls = []
+        unload_bypass = self.mmu._unload_bypass
+        def counted(*args, **kwargs):
+            calls.append(1)
+            return unload_bypass(*args, **kwargs)
+        self.mmu._unload_bypass = counted
+        return calls
+
+    def start_print(self):
+        self.hh.printer.lookup_object('print_stats').set_state('printing')
+        self.gcode('MMU_PRINT_START', settle=1.0)
+        self.assertTrue(self.mmu.is_printing())
+
+    def assert_gate_loaded(self, gate):
+        self.assertEqual(self.mmu.gate_selected, gate)
+        self.assertEqual(self.mmu.tool_selected, gate)
+        self.assertEqual(self.mmu.filament_pos, FILAMENT_POS_LOADED)
 
     def assert_bypass_loaded(self):
         self.assertEqual(self.mmu.gate_selected, TOOL_GATE_BYPASS)
@@ -133,17 +158,65 @@ class TestBypassTool(SlicerBypassCase):
     def test_bypass_to_gate_unloads_the_bypass_and_stops_for_the_filament_to_be_pulled(self):
         self.load_bypass()
         self.gcode('MMU_CHANGE_TOOL TOOL=1', settle=5.0)
-        self.assertTrue(any('Pull its filament out' in e for e in self.hh.errors), self.hh.errors)
+        self.assertTrue(any('Pull the bypass filament out' in e for e in self.hh.errors), self.hh.errors)
         self.assertEqual(self.mmu.gate_selected, TOOL_GATE_BYPASS)
         self.assertEqual(self.mmu.filament_pos, FILAMENT_POS_UNLOADED)
 
         # With the bypass filament pulled out, the same tool change loads the gate
-        with self.hh.quiet_sensors():
-            self.hh.sensor('extruder').set(False)
+        self.set_entry_sensor(False)
         self.gcode('MMU_CHANGE_TOOL TOOL=1', settle=5.0)
-        self.assertEqual(self.mmu.gate_selected, 1)
-        self.assertEqual(self.mmu.tool_selected, 1)
-        self.assertEqual(self.mmu.filament_pos, FILAMENT_POS_LOADED)
+        self.assert_gate_loaded(1)
+
+    def test_a_gate_never_loads_while_bypass_filament_still_fills_the_path(self):
+        self.load_bypass()
+        unloads = self.count_bypass_unloads()
+        self.gcode('MMU_CHANGE_TOOL TOOL=1', settle=5.0)
+        self.assertEqual(len(unloads), 1)
+
+        # Run again without pulling the filament: refused, with no motion and no second cut
+        self.hh.errors.clear()
+        self.gcode('MMU_CHANGE_TOOL TOOL=1', settle=5.0)
+        self.assertTrue(any('still in the toolhead path' in e for e in self.hh.errors), self.hh.errors)
+        self.assertEqual(len(unloads), 1)
+        self.assertEqual(self.mmu.gate_selected, TOOL_GATE_BYPASS)
+
+    def test_after_pause_recovery_the_bypass_is_not_cut_again(self):
+        # In a print, recovery sees the stub on the sensor and marks the bypass IN_EXTRUDER
+        self.load_bypass()
+        unloads = self.count_bypass_unloads()
+        self.gcode('MMU_CHANGE_TOOL TOOL=1', settle=5.0)
+        self.mmu.set_filament_pos_state(FILAMENT_POS_IN_EXTRUDER, silent=True)
+
+        self.hh.errors.clear()
+        self.gcode('MMU_CHANGE_TOOL TOOL=1', settle=5.0)
+        self.assertTrue(any('still in the toolhead path' in e for e in self.hh.errors), self.hh.errors)
+        self.assertEqual(len(unloads), 1)
+
+        self.mmu.set_filament_pos_state(FILAMENT_POS_IN_EXTRUDER, silent=True)
+        self.set_entry_sensor(False)
+        self.gcode('MMU_CHANGE_TOOL TOOL=1', settle=5.0)
+        self.assertEqual(len(unloads), 1, 'the pulled bypass was cut again')
+        self.assert_gate_loaded(1)
+
+    def test_in_a_print_bypass_to_gate_loads_the_gate_once_the_filament_is_pulled(self):
+        self.load_bypass()
+        self.start_print()
+        unloads = self.count_bypass_unloads()
+        self.gcode('MMU_CHANGE_TOOL TOOL=1', settle=5.0)
+        self.assertTrue(self.mmu.is_mmu_paused())
+        self.set_entry_sensor(False)
+        self.gcode('MMU_CHANGE_TOOL TOOL=1', settle=5.0)
+        self.assertEqual(len(unloads), 1, 'the bypass was cut again after the pause')
+        self.assert_gate_loaded(1)
+
+    def test_an_uncertain_bypass_is_not_cut_and_reloaded(self):
+        self.load_bypass()
+        self.mmu.set_filament_pos_state(FILAMENT_POS_IN_EXTRUDER, silent=True)
+        unloads = self.count_bypass_unloads()
+        self.gcode('MMU_CHANGE_TOOL TOOL=4', settle=5.0)
+        self.assertTrue(any('uncertain' in e for e in self.hh.errors), self.hh.errors)
+        self.assertEqual(len(unloads), 0)
+        self.assertNotEqual(self.mmu.filament_pos, FILAMENT_POS_LOADED)
 
     def test_slicer_tool_map_takes_the_bypass_tool(self):
         self.gcode('MMU_SLICER_TOOL_MAP RESET=1 NUM_SLICER_TOOLS=5 INITIAL_TOOL=4')
@@ -160,8 +233,42 @@ class TestBypassTool(SlicerBypassCase):
         volumes = ','.join(str(v) for v in range(25))
         self.gcode('MMU_SLICER_TOOL_MAP RESET=1 NUM_SLICER_TOOLS=5 PURGE_VOLUMES=%s' % volumes)
         pv = self.mmu.slicer_tool_map['purge_volumes']
-        self.assertEqual(len(pv), 4)
+        self.assertEqual(len(pv), 5)
+        self.assertEqual(len(pv[4]), 5)
         self.assertEqual(pv[1][2], 1 * 5 + 2) # x=to_tool, y=from_tool, as for gate tools
+
+    def test_purges_to_and_from_the_bypass_use_its_slicer_volumes(self):
+        volumes = ','.join(str(100 + v) for v in range(25))
+        self.gcode('MMU_SLICER_TOOL_MAP RESET=1 NUM_SLICER_TOOLS=5 PURGE_VOLUMES=%s' % volumes)
+        pv = self.mmu.slicer_tool_map['purge_volumes']
+        self.assertEqual(self.mmu._calc_purge_volume(0, TOOL_GATE_BYPASS)[1], pv[0][4])
+        self.assertEqual(self.mmu._calc_purge_volume(TOOL_GATE_BYPASS, 2)[1], pv[4][2])
+
+    def test_the_slicer_temperature_heats_the_bypass(self):
+        self.gcode('MMU_SLICER_TOOL_MAP RESET=1 NUM_SLICER_TOOLS=5')
+        self.gcode('MMU_SLICER_TOOL_MAP TOOL=4 MATERIAL=PETG TEMP=245')
+        self.assertEqual(self.mmu.bypass_slicer_temp(), 245)
+
+    def test_turning_it_off_drops_the_command(self):
+        self.gcode('MMU_SLICER_TOOL_MAP RESET=1 NUM_SLICER_TOOLS=5')
+        self.gcode('MMU_SLICER_TOOL_MAP TOOL=4 MATERIAL=PETG TEMP=245')
+        self.gcode('MMU_TEST_CONFIG slicer_bypass_tool=0')
+        self.assertNotIn('T4', self.hh.gcode.ready_gcode_handlers)
+        self.gcode('MMU_SLICER_TOOL_MAP DETAIL=1')
+        self.assertEqual(self.hh.errors, [])
+
+    def test_bypass_autoload_waits_for_the_tool_change_in_a_print(self):
+        self.gcode('MMU_TEST_CONFIG bypass_autoload=1')
+        self.gcode('MMU_CHANGE_TOOL TOOL=0', settle=5.0)
+        self.start_print()
+        self.gcode('MMU_CHANGE_TOOL TOOL=4', settle=5.0) # Empty bypass: pauses with the gate unloaded
+        self.assertTrue(self.mmu.is_mmu_paused())
+        self.assertEqual(self.mmu.filament_pos, FILAMENT_POS_UNLOADED)
+        self.hh.printer.lookup_object('print_stats').set_state('paused') # As Klipper's PAUSE leaves it
+        self.assertFalse(self.mmu.is_printing())
+        self.hh.sensor('extruder').set(True)
+        self.hh.settle(3.0)
+        self.assertEqual(self.mmu.filament_pos, FILAMENT_POS_UNLOADED, 'autoload loaded without the purge')
 
     def test_print_start_with_the_bypass_as_initial_tool(self):
         self.gcode('MMU_CHANGE_TOOL TOOL=0', settle=5.0)
@@ -173,6 +280,19 @@ class TestBypassTool(SlicerBypassCase):
         self.feed_bypass_when_selected()
         self.gcode('MMU_START_LOAD_INITIAL_TOOL', settle=5.0)
         self.assertEqual(self.hh.errors, [])
+        self.assertFalse(self.mmu.is_mmu_paused())
+        self.assert_bypass_loaded()
+
+    def test_a_single_color_file_prints_from_a_loaded_bypass(self):
+        self.load_bypass()
+        unloads = self.count_bypass_unloads()
+        self.gcode(
+            'MMU_START_SETUP INITIAL_TOOL=0 REFERENCED_TOOLS=0 '
+            'TOOL_COLORS=ffffff TOOL_TEMPS=220 TOOL_MATERIALS=PLA FILAMENT_NAMES=a', settle=2.0)
+        self.gcode('MMU_START_CHECK', settle=3.0)
+        self.gcode('MMU_START_LOAD_INITIAL_TOOL', settle=3.0)
+        self.assertEqual(self.hh.errors, [])
+        self.assertEqual(len(unloads), 0)
         self.assertFalse(self.mmu.is_mmu_paused())
         self.assert_bypass_loaded()
 

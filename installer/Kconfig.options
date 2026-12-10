@@ -577,10 +577,13 @@ menu "Global software options"
     default 0
     help
       1 makes the tool one past the last gate (T4 with 4 gates) the bypass, so a slicer's next filament
-      after the gates prints from the bypass. Changing to it unloads the gate and loads the bypass into
-      the extruder. Changing from it to a gate unloads the bypass and pauses, so its filament can be
-      pulled out of the toolhead path. A loaded bypass also stays loaded at print end
-      (unload_tool). Clients read the tool number from printer.mmu.bypass_tool (-1 when off)
+      after the gates prints from the bypass. The number moves with the gate count, so re-slice files
+      after adding gates. Changing to it unloads the gate and loads the bypass into the extruder; if
+      the bypass filament isn't in the toolhead yet (usual when a gate was loaded) it pauses so it can
+      be fed by hand. Changing from it to a gate unloads the bypass and pauses until its filament is
+      pulled out of the toolhead path. A single-color file still prints from a loaded bypass, and a
+      loaded bypass stays loaded at print end and cancel. Clients read the tool number from
+      printer.mmu.bypass_tool (-1 when off)
 
 
 # -------------------------------------

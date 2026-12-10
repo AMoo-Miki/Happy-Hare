@@ -173,6 +173,7 @@ class MmuController(MmuFilamentMovement):
 
         self.calibrating = False        # True when calibrating
         self.bypass_filament = {}       # Bypass has no gate-map row so its filament attributes live here
+        self._bypass_cut_awaiting_pull = False # A tool change unloaded the bypass; its filament may still fill the path
         self.filament_pos = FILAMENT_POS_UNKNOWN
         self.filament_direction = DIRECTION_UNKNOWN
         self.action = ACTION_IDLE
@@ -3389,6 +3390,9 @@ class MmuController(MmuFilamentMovement):
                     if self.gate_selected >= 0:
                         new_target_temp = gate_temp
                         source = "gatemap"
+                    elif self.gate_selected == TOOL_GATE_BYPASS and self.bypass_slicer_temp():
+                        new_target_temp = self.bypass_slicer_temp()
+                        source = "bypass"
                     else:
                         new_target_temp = self.p.default_extruder_temp
                         source = "mmu default"
@@ -3406,6 +3410,9 @@ class MmuController(MmuFilamentMovement):
                     if self.gate_selected >= 0:
                         new_target_temp = gate_temp
                         source = "gatemap"
+                    elif self.gate_selected == TOOL_GATE_BYPASS and self.bypass_slicer_temp():
+                        new_target_temp = self.bypass_slicer_temp()
+                        source = "bypass"
                     else:
                         new_target_temp = self.p.default_extruder_temp
                         source = "mmu default"
@@ -3537,6 +3544,11 @@ class MmuController(MmuFilamentMovement):
         Tx macros for gates, and a config that defines the command itself keeps its own
         """
         tool = self.bypass_tool()
+        registered = getattr(self, '_registered_bypass_tool_cmd', None)
+        if registered is not None and registered != "T%d" % tool:
+            # Option turned off or the gate count changed: drop the command this registered
+            self.gcode.register_command(registered, None)
+            self._registered_bypass_tool_cmd = None
         cmd = "T%d" % tool
         if tool < 0 or cmd in self.gcode.ready_gcode_handlers:
             return
@@ -3545,6 +3557,17 @@ class MmuController(MmuFilamentMovement):
             lambda gcmd: self.gcode.run_script_from_command("MMU_CHANGE_TOOL TOOL=%d" % tool),
             desc="Change to the bypass"
         )
+        self._registered_bypass_tool_cmd = cmd
+
+
+    def bypass_slicer_temp(self):
+        """The temperature the slicer gave the bypass tool, else the bypass filament's own, else None"""
+        tool = self.bypass_tool()
+        if tool >= 0:
+            params = self.slicer_tool_map.get('tools', {}).get(str(tool), {})
+            if params.get('temp', 0) > 0:
+                return params['temp']
+        return self.bypass_filament.get('temperature') or None
 
 
     def slicer_tool_to_mmu_tool(self, tool):
@@ -3839,9 +3862,13 @@ class MmuController(MmuFilamentMovement):
             self.select_bypass()
             if self.sensor_manager.check_sensor(SENSOR_EXTRUDER_ENTRY) is False:
                 # Nothing drives bypass filament, so it must be fed to the extruder by hand
-                raise MmuError("Bypass is empty. Feed its filament to the extruder, then run T%d and resume" % self.bypass_tool())
+                raise MmuError(
+                    "Bypass is empty. Push its filament down until the extruder gears grip it, "
+                    "then run T%d and resume" % self.bypass_tool()
+                )
             self.toolchange_purge_volume, self._slicer_purge_volume, self._material_purge_volume = self._calc_purge_volume(self._last_tool, TOOL_GATE_BYPASS)
             self.load_sequence(bowden_move=0., extruder_only=True, purge=purge)
+            self._bypass_cut_awaiting_pull = False
         finally:
             self.toolchange_purge_volume = self._slicer_purge_volume = self._material_purge_volume = 0.
 
@@ -3853,6 +3880,34 @@ class MmuController(MmuFilamentMovement):
         self.set_filament_pos_state(FILAMENT_POS_IN_EXTRUDER, silent=True) # Ensure tool tip is performed
         self.unload_sequence(bowden_move=0., form_tip=form_tip, extruder_only=True)
         self.set_filament_pos_state(FILAMENT_POS_UNLOADED)
+
+
+    def _clear_bypass_for_gate(self, slicer_tool, form_tip=None):
+        """
+        Readies a selected bypass for a gate load. Nothing drives bypass filament, so after it is
+        unloaded it still fills the path to the toolhead until it is pulled out by hand. The entry
+        sensor, not filament_pos, says whether the path is clear, and an unload already done by an
+        earlier attempt is never repeated (it would cut again on an empty path)
+        """
+        def entry_sensor():
+            return self.sensor_manager.check_sensor(SENSOR_EXTRUDER_ENTRY) # True, False or None (no sensor)
+
+        pull_msg = "Pull the bypass filament out of the toolhead path, then run T%d and resume" % slicer_tool
+        if self.filament_pos != FILAMENT_POS_LOADED and (entry_sensor() is False or self.filament_pos == FILAMENT_POS_UNLOADED):
+            if entry_sensor():
+                raise MmuError("Bypass filament is still in the toolhead path. " + pull_msg)
+            self.set_filament_pos_state(FILAMENT_POS_UNLOADED, silent=True)
+            self._bypass_cut_awaiting_pull = False
+            return
+        if self.filament_pos != FILAMENT_POS_LOADED and self._bypass_cut_awaiting_pull:
+            self.set_filament_pos_state(FILAMENT_POS_UNLOADED, silent=True)
+            raise MmuError("Bypass filament is still in the toolhead path. " + pull_msg)
+
+        self._unload_bypass(form_tip=form_tip)
+        if entry_sensor() is False:
+            return
+        self._bypass_cut_awaiting_pull = True
+        raise MmuError("Bypass unloaded. " + pull_msg)
 
 
     def _calc_purge_volume(self, from_tool, to_tool, from_material=None):
@@ -3873,14 +3928,18 @@ class MmuController(MmuFilamentMovement):
 
         fil_diameter = 1.75
         svolume = 0.
-            
+
+        # With slicer_bypass_tool the slicer's matrix has a row and column for the bypass tool
+        bypass_tool = self.bypass_tool()
+        slicer_from = bypass_tool if from_tool == TOOL_GATE_BYPASS and bypass_tool >= 0 else from_tool
+        slicer_to = bypass_tool if bypass and bypass_tool >= 0 else to_tool
         slicer_purge_volumes = self.slicer_tool_map['purge_volumes']
-        if slicer_purge_volumes and not bypass:
-            if from_tool >= 0: 
-                svolume = slicer_purge_volumes[from_tool][to_tool]
-            else:   
+        if slicer_purge_volumes and 0 <= slicer_to < len(slicer_purge_volumes):
+            if 0 <= slicer_from < len(slicer_purge_volumes):
+                svolume = slicer_purge_volumes[slicer_from][slicer_to]
+            else:
                 # Assume worse case because we don't know from_tool
-                svolume = max(row[to_tool] for row in slicer_purge_volumes)
+                svolume = max(row[slicer_to] for row in slicer_purge_volumes)
                     
         # Always add volume of residual filament (cut fragment and bit always left in the hotend)
         if bypass:

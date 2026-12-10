@@ -144,9 +144,9 @@ class MmuSlicerToolMapCommand(BaseCommand):
                 mmu.gate_maps.slicer_tool_map['purge_volumes'] = [
                     [
                         calc(x, y) if should_calc(x, y) else 0
-                        for y in range(mmu.num_gates)
+                        for y in range(num_tools)
                     ]
-                    for x in range(mmu.num_gates)
+                    for x in range(num_tools) # Includes the bypass tool, when there is one
                 ]
             except ValueError as e:
                 raise gcmd.error("Error parsing PURGE_VOLUMES: %s" % str(e))
@@ -162,7 +162,12 @@ class MmuSlicerToolMapCommand(BaseCommand):
                 msg += " (Purge volume map loaded)\n" if colors > 1 and have_purge_map else "\n"
                 for t, params in mmu.gate_maps.slicer_tool_map['tools'].items():
                     if params['in_use'] or detail:
-                        where = "bypass" if int(t) == bypass_tool else "gate %d" % mmu.ttg_map[int(t)]
+                        if int(t) == bypass_tool:
+                            where = "bypass"
+                        elif int(t) < mmu.num_gates:
+                            where = "gate %d" % mmu.ttg_map[int(t)]
+                        else:
+                            where = "no gate"
                         msg += "T%d (%s, %s, %s, %d%sC)" % (int(t), where, params['material'], params['color'], params['temp'], UI_DEGREE)
                         msg += " Not used\n" if detail and not params['in_use'] else "\n"
                 if mmu.gate_maps.slicer_tool_map.get('initial_tool') is not None:
