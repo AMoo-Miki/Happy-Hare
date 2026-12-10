@@ -94,13 +94,9 @@ class MmuRecoverCommand(BaseCommand):
                 # This is to be able to get out of "stuck in bypass" state
                 ts = mmu.sensor_manager.check_sensor(SENSOR_TOOLHEAD)
                 es = mmu.sensor_manager.check_sensor(SENSOR_EXTRUDER_ENTRY)
-                if mmu.bypass_stranded and es and not ts:
-                    # Cut bypass filament above the gears reads the same as filament they grip
-                    mmu.log_always("Bypass filament was cut above the extruder gears, so it stays UNLOADED. Pull it out, or run MMU_RECOVER LOADED=1 if the gears grip it")
-                    mmu.set_filament_pos_state(FILAMENT_POS_UNLOADED, silent=True)
-                elif mmu.bypass_tool() >= 0 and mmu.is_in_print() and not ts:
-                    # The entry sensor sits above the gears: it can't show the filament reached the nozzle
-                    mmu.log_always("The bypass stays UNLOADED in a print. Run T%d to load it, or MMU_RECOVER LOADED=1 if it is loaded to the nozzle" % mmu.bypass_tool())
+                if mmu.bypass_tool() >= 0:
+                    # A sensor can't show the filament reached the nozzle: only a load or MMU_RECOVER LOADED=1 does
+                    mmu.log_always("The bypass stays UNLOADED. Load it, or run MMU_RECOVER LOADED=1 if it is loaded to the nozzle")
                     mmu.set_filament_pos_state(FILAMENT_POS_UNLOADED, silent=True)
                 elif ts or es:  # TODO use check_all_sensors() call when sensor_manager is fixed
                     mmu.set_filament_pos_state(FILAMENT_POS_LOADED, silent=True)
@@ -112,10 +108,8 @@ class MmuRecoverCommand(BaseCommand):
                 return
 
             if loaded == 1:
-                mmu.set_bypass_stranded(False) # The user confirms the filament is loaded
-                mmu.set_filament_direction(DIRECTION_LOAD)
+                mmu.set_filament_direction(DIRECTION_LOAD) # A person's assertion. It never clears bypass_path_unverified
                 mmu.set_filament_pos_state(FILAMENT_POS_LOADED, silent=True)
-                mmu.bypass_load_pending = False
             elif loaded == 0:
                 mmu.set_filament_direction(DIRECTION_UNLOAD)
                 mmu.set_filament_pos_state(FILAMENT_POS_UNLOADED, silent=True)

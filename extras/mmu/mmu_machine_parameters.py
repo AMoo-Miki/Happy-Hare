@@ -42,7 +42,10 @@ class MmuMachineParameters(TunableParametersBase):
             self._mmu_machine.mmu.gate_maps.auto_group_endless_spool()
 
     def _on_slicer_bypass_tool(self, old, new):
-        self._mmu_machine.mmu.register_bypass_tool_command()
+        mmu = self._mmu_machine.mmu
+        mmu.register_bypass_tool_command()
+        if new and not old and mmu.gate_selected == TOOL_GATE_BYPASS:
+            mmu.set_bypass_path_unverified(True) # Its filament was never confirmed
 
     def _on_macro_change(self, old, new):
         self._mmu_machine.mmu.init_macros()

@@ -1408,6 +1408,7 @@ class MmuFilamentMovement:
               - The distance not yet moved and reserved for homing buffer in later stages.
         """
         u = self.mmu_unit()
+        self.check_gate_load_allowed() # slicer_bypass_tool: calibration and step commands reach here directly
         self.log_trace_entry(f"_load_bowden(length={length}, start_pos={start_pos})")
        
         bowden_length = u.calibrator.get_bowden_length()
@@ -1702,6 +1703,7 @@ class MmuFilamentMovement:
               - Actual homing movement, if applicable required to reach the extruder gear else None
         """
         u = self.mmu_unit()
+        self.check_gate_load_allowed() # slicer_bypass_tool: calibration and step commands reach here directly
         self.log_trace_entry(f"_home_to_extruder(extra_homing={extra_homing})")
 
         self.set_filament_direction(DIRECTION_LOAD)
@@ -2567,10 +2569,9 @@ class MmuFilamentMovement:
         Returns:
             None. Performs the load workflow, updates state and telemetry, or raises MmuError on failure.
         """
+        self.guard_load_sequence(extruder_only) # slicer_bypass_tool: refuses unless a person has confirmed the path
         with self._wrap_residual_heating(purge if not skip_extruder else PURGE_NONE):
             self._load_sequence(bowden_move, skip_extruder, purge, extruder_only)
-        if self.gate_selected == TOOL_GATE_BYPASS and not skip_extruder:
-            self.bypass_load_pending = False # Fed to the nozzle by the extruder
 
 
     def _load_sequence(self, bowden_move, skip_extruder, purge, extruder_only):
@@ -3987,6 +3988,14 @@ class MmuFilamentMovement:
         if not filament_detected:
             filament_detected = self.check_filament_in_mmu() # Checks sensors including buffer and encoder tests
 
+        # With slicer_bypass_tool the bypass is only ever LOADED or UNLOADED. Sensors can't prove the filament
+        # reached the nozzle, so they never make it LOADED: a load sequence (or a person) did that, and it stays
+        # only while the entry sensor still sees the filament
+        if self.bypass_tool() >= 0 and self.gate_selected == TOOL_GATE_BYPASS:
+            keep = self.filament_pos == FILAMENT_POS_LOADED and es is True
+            self.set_filament_pos_state(FILAMENT_POS_LOADED if keep else FILAMENT_POS_UNLOADED, silent=silent)
+            return
+
         # Definitely loaded
         if ts:
             self.set_filament_pos_state(FILAMENT_POS_LOADED, silent=silent)
@@ -4050,8 +4059,8 @@ class MmuFilamentMovement:
         else:
             self.set_filament_pos_state(FILAMENT_POS_UNLOADED, silent=silent)
 
-        # If filament is detected then ensure gate status is correct
-        if self.gate_selected != TOOL_GATE_UNKNOWN and filament_detected:
+        # If filament is detected then ensure gate status is correct (the bypass has no gate: its -2 would index another gate)
+        if self.gate_selected >= 0 and filament_detected:
             gate_status = self.gate_status[self.gate_selected]
             if self.filament_pos >= FILAMENT_POS_START_BOWDEN and gate_status < GATE_AVAILABLE:
                 self.gate_maps.set_gate_status(self.gate_selected, GATE_AVAILABLE)

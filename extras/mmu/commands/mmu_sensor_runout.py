@@ -66,6 +66,12 @@ class MmuSensorRunoutCommand(BaseCommand):
 
         mmu.fix_started_state()
 
+        if mmu.bypass_tool() >= 0 and mmu.is_mmu_paused() and (mmu.gate_selected == TOOL_GATE_BYPASS or mmu.bypass_pending_tool >= 0):
+            # A late event (or a person pulling the bypass out) while a pause waits for a person: only Resume
+            # continues it, and the pending change is not replaced
+            mmu.log_debug("Ignoring runout event on %s: the print is paused waiting for a person" % gcmd.get('SENSOR', ""))
+            return
+
         eventtime = gcmd.get_float('EVENTTIME', mmu.reactor.monotonic())
         gate = gcmd.get_int('GATE', None)
         raw_sensor = gcmd.get('SENSOR', "")
@@ -135,6 +141,13 @@ class MmuSensorRunoutCommand(BaseCommand):
                         process_runout = True
 
                     elif sensor.startswith(SENSOR_EXTRUDER_ENTRY):
+                        if mmu.bypass_tool() >= 0 and mmu.gate_selected == TOOL_GATE_BYPASS and mmu.is_in_print():
+                            # Resume reloads the bypass once new filament is fed (or a gate's T command replaces it)
+                            mmu.note_bypass_runout()
+                            raise MmuError(
+                                "Bypass filament ran out. Feed new bypass filament down until the gears grip it, then press Resume (or run a gate's T command)",
+                                hint="Press Resume when it is fed"
+                            )
                         raise MmuError(
                             "Filament runout occurred at the extruder entry on %s (%s). Manual intervention is required"
                             % (mmu.selected_tool_string(), mmu.gate_name()),

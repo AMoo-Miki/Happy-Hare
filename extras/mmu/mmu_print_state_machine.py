@@ -170,6 +170,7 @@ class MmuPrintStateMachine:
             self.mmu._print_toolchange_done = False
             self.paused_extruder_temp = None
             self.mmu._reset_job_statistics() # Reset job stats but leave persisted totals alone
+            self.mmu.clear_bypass_pending()
             for unit in self.mmu.mmu_machine.units:
                 unit.calibrator.reset_autotune_changes()
             self.mmu.set_hotend_off_timer() # Don't automatically turn off extruder heaters
@@ -236,6 +237,7 @@ class MmuPrintStateMachine:
 
             self.mmu.movequeue_wait()
             self.mmu._clear_saved_toolhead_position()
+            self.mmu.clear_bypass_pending()
             self.resume_to_state = "ready"
             self.paused_extruder_temp = None
             self.mmu._residual_restore = None

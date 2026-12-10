@@ -82,17 +82,15 @@ class UnloadEjectMixin:
 
         mmu._note_toolchange("< %s" % mmu.selected_tool_string())
 
-        if in_bypass and mmu.bypass_stranded:
-            # Already cut above the gears: nothing is left for the extruder, and a tip would cut again
+        if in_bypass and mmu.bypass_tool() >= 0 and mmu.filament_pos != FILAMENT_POS_LOADED:
+            # Not loaded (already unloaded, or never fed): nothing is left for the extruder, and a tip would cut again
             mmu.set_filament_pos_state(FILAMENT_POS_UNLOADED)
-            mmu.log_always("Bypass filament was already cut above the extruder gears. Pull it out of the toolhead path")
+            mmu.log_always("Bypass is not loaded. Pull any filament out of the toolhead path")
         elif extruder_only:
             mmu.set_filament_pos_state(FILAMENT_POS_IN_EXTRUDER, silent=True) # Ensure tool tip is performed
             mmu.unload_sequence(bowden_move=0., form_tip=do_form_tip, extruder_only=True)
             if in_bypass:
                 mmu.set_filament_pos_state(FILAMENT_POS_UNLOADED)
-                if mmu.bypass_tool() >= 0 and mmu.sensor_manager.check_sensor(SENSOR_EXTRUDER_ENTRY):
-                    mmu.set_bypass_stranded(True) # Its cut end still fills the path above the gears
                 mmu.log_always("Please pull the filament out from the MMU")
         else:
             if mmu.filament_pos != FILAMENT_POS_UNLOADED:

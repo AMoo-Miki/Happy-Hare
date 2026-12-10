@@ -20,6 +20,7 @@ DIALOG_RESUME_HINT = "After fixing, press RESUME to continue printing (UNLOCK re
 ABORT_BUTTON  = ('ABORT',  'CANCEL_PRINT', 'error')
 RESUME_BUTTON = ('RESUME', 'RESUME',       'warning')
 UNLOCK_BUTTON = ('UNLOCK', 'MMU_UNLOCK',   'primary')
+BYPASS_CLEAR_BUTTON = ('CLEAR BYPASS', 'MMU_BYPASS_CLEAR', 'warning') # slicer_bypass_tool: offered while a gate is refused for bypass filament
 
 
 def flatten(text):

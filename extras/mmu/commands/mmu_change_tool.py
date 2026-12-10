@@ -152,13 +152,14 @@ class MmuChangeToolCommand(BaseCommand):
         to_bypass = (tool == TOOL_GATE_BYPASS)
         target_gate = TOOL_GATE_BYPASS if to_bypass else mmu.ttg_map[tool]
 
-        if (
+        # A single-color file prints from the bypass, as without slicer_bypass_tool: its only tool is not a gate
+        single_color_bypass = (
             bypass_tool >= 0 and not to_bypass and mmu.is_in_print()
-            and mmu.gate_selected == TOOL_GATE_BYPASS and mmu.filament_pos == FILAMENT_POS_LOADED
+            and mmu.gate_selected == TOOL_GATE_BYPASS
             and len(mmu.slicer_tool_map.get('referenced_tools', [])) <= 1
             and mmu.slicer_tool_map.get('initial_tool') == slicer_tool
-        ):
-            # A single-color file printing from a loaded bypass, as without slicer_bypass_tool
+        )
+        if single_color_bypass and mmu.filament_pos == FILAMENT_POS_LOADED:
             mmu.log_always("Single color print from the bypass: ignoring T%d" % slicer_tool)
             return
 
@@ -268,27 +269,23 @@ class MmuChangeToolCommand(BaseCommand):
                         try:
                             for i in range(attempts):
                                 try:
-                                    with mmu._wrap_residual_heating(do_purge):
-                                        if to_bypass and mmu.sensor_manager.check_sensor(SENSOR_EXTRUDER_ENTRY) is None:
-                                            # Checked before the gate unloads, so a refused change leaves it loaded
-                                            raise MmuError("The extruder entry sensor is disabled, so the bypass can't be checked. Enable it, then run T%d and resume" % slicer_tool)
-                                        bypass_selected = bypass_tool >= 0 and mmu.gate_selected == TOOL_GATE_BYPASS
-                                        if bypass_selected and not to_bypass:
-                                            mmu._clear_bypass_for_gate(slicer_tool, form_tip=do_form_tip)
-                                        elif bypass_selected and mmu.filament_pos != FILAMENT_POS_UNLOADED:
-                                            # Cutting and reloading would leave the stub above the gears and report a false load
-                                            if mmu.sensor_manager.check_sensor(SENSOR_EXTRUDER_ENTRY) is not False:
-                                                raise MmuError(
-                                                    "Bypass filament state is uncertain. Pull its filament out of the toolhead path, "
-                                                    "then run T%d again" % slicer_tool
-                                                )
-                                            mmu.set_filament_pos_state(FILAMENT_POS_UNLOADED, silent=True)
-                                        elif mmu.filament_pos != FILAMENT_POS_UNLOADED:
-                                            mmu._unload_tool(form_tip=do_form_tip, prev_tool=prev_tool)
-                                        if to_bypass:
-                                            mmu._select_and_load_bypass(purge=do_purge)
-                                        else:
+                                    if bypass_tool < 0:
+                                        with mmu._wrap_residual_heating(do_purge):
+                                            if mmu.filament_pos != FILAMENT_POS_UNLOADED:
+                                                mmu._unload_tool(form_tip=do_form_tip, prev_tool=prev_tool)
                                             mmu._select_and_load_tool(tool, purge=do_purge)
+
+                                    elif mmu.is_in_print() and (mmu.bypass_involved(slicer_tool) or single_color_bypass):
+                                        # The machine does what is safe by itself, then a pause asks a person for the
+                                        # hand step. Resume finishes this change. A single-color file on a bypass that
+                                        # isn't loaded waits for the bypass, not for its tool as a gate
+                                        mmu.bypass_hand_change(
+                                            bypass_tool if single_color_bypass else slicer_tool,
+                                            do_form_tip, do_purge, prev_tool=prev_tool, temp_tool=slicer_tool
+                                        )
+
+                                    else:
+                                        mmu.machine_tool_change(slicer_tool, do_form_tip, do_purge, prev_tool=prev_tool)
                                     break
                                 except MmuError as ee:
                                     if i == attempts - 1:
