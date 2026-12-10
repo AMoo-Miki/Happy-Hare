@@ -66,11 +66,9 @@ class MmuSensorRunoutCommand(BaseCommand):
 
         mmu.fix_started_state()
 
-        if mmu.bypass_tool() >= 0 and mmu.is_mmu_paused() and (mmu.gate_selected == TOOL_GATE_BYPASS or mmu.bypass_pending_tool >= 0):
-            # A late event (or a person pulling the bypass out) while a pause waits for a person: only Resume
-            # continues it, and the pending change is not replaced
-            mmu.log_debug("Ignoring runout event on %s: the print is paused waiting for a person" % gcmd.get('SENSOR', ""))
-            return
+        # A late event (or a person pulling the bypass out) while a pause waits for a person: only Resume continues
+        # it and the pending change is not replaced. The gate map is still updated from a clear entry sensor
+        held = mmu.bypass_tool() >= 0 and mmu.is_mmu_paused() and (mmu.gate_selected == TOOL_GATE_BYPASS or mmu.bypass_pending_tool >= 0)
 
         eventtime = gcmd.get_float('EVENTTIME', mmu.reactor.monotonic())
         gate = gcmd.get_int('GATE', None)
@@ -112,7 +110,10 @@ class MmuSensorRunoutCommand(BaseCommand):
                     if is_entry and not is_eject_gate:
                         mmu.gate_maps.set_gate_status(gate, GATE_EMPTY)
 
-                    if duplicate or suspended:
+                    if held:
+                        mmu.log_debug("Ignoring runout event on %s: the print is paused waiting for a person" % raw_sensor)
+
+                    elif duplicate or suspended:
                         msg = (
                             "%s sensor runout event on %s. Ignored (event=%.3f disable=%.3f enable=%.3f handled=%.3f now=%.3f)"
                             % ("Duplicate" if duplicate else "Suspended", raw_sensor, eventtime,
@@ -170,7 +171,7 @@ class MmuSensorRunoutCommand(BaseCommand):
                 if process_runout:
                     # Will send_resume_command() or fail and pause
                     mmu._runout(event_type="runout", sensor=sensor)
-                else:
+                elif not held:
                     # Undo what runout sensor handling did
                     mmu.pause_resume.send_resume_command()
 

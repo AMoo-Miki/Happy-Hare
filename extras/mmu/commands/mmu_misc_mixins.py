@@ -83,7 +83,11 @@ class UnloadEjectMixin:
         mmu._note_toolchange("< %s" % mmu.selected_tool_string())
 
         if in_bypass and mmu.bypass_tool() >= 0 and mmu.filament_pos != FILAMENT_POS_LOADED:
-            # Not loaded (already unloaded, or never fed): nothing is left for the extruder, and a tip would cut again
+            # Not loaded (already unloaded, a failed load, or never fed): never form a tip or cut it again. If the
+            # entry sensor still sees filament, let the extruder release what its gears may hold (no cut) so it can be pulled out
+            if mmu.sensor_manager.check_sensor(SENSOR_EXTRUDER_ENTRY):
+                mmu.set_filament_pos_state(FILAMENT_POS_IN_EXTRUDER, silent=True)
+                mmu.unload_sequence(bowden_move=0., form_tip=FORM_TIP_NONE, extruder_only=True)
             mmu.set_filament_pos_state(FILAMENT_POS_UNLOADED)
             mmu.log_always("Bypass is not loaded. Pull any filament out of the toolhead path")
         elif extruder_only:
@@ -112,6 +116,15 @@ class MoveMixin:
       MMU_TEST_HOMING_MOVE, _MMU_STEP_HOMING_MOVE
     """
 
+    def _check_gear_move_allowed(self, gcmd, motor, move):
+        """slicer_bypass_tool: a raw gear move that pushes gate filament toward the shared path waits for a person"""
+        if move > 0 and motor != "extruder" and self.mmu.gate_selected >= 0:
+            try:
+                self.mmu.check_gate_load_allowed(retry="move again")
+            except MmuError as ee:
+                raise gcmd.error(str(ee)) from ee
+
+
     def _move_cmd(self, gcmd, trace_str, allow_bypass=False):
         mmu = self.mmu
         selector = mmu.selector()
@@ -131,6 +144,7 @@ class MoveMixin:
         if motor not in ["gear", "extruder", "gear+extruder", "synced"]:
             raise gcmd.error("Valid motor names are 'gear', 'extruder', 'gear+extruder' or 'synced'")
 
+        self._check_gear_move_allowed(gcmd, motor, move)
         mmu.log_debug("Moving '%s' motor %.1fmm..." % (motor, move))
         return mmu.move_filament(trace_str, move, speed=speed, accel=accel, motor=motor, wait=wait)
 
@@ -161,6 +175,7 @@ class MoveMixin:
         if motor not in ["gear", "extruder", "gear+extruder"]:
             raise gcmd.error("Valid motor names are 'gear', 'extruder', 'gear+extruder'")
 
+        self._check_gear_move_allowed(gcmd, motor, move)
         direction = -1 if move < 0 else 1
         stop_on_endstop = gcmd.get_int('STOP_ON_ENDSTOP', direction, minval=-1, maxval=1)
         if abs(stop_on_endstop) != 1:

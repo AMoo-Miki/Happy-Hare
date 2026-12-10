@@ -45,7 +45,7 @@ class MmuMachineParameters(TunableParametersBase):
         mmu = self._mmu_machine.mmu
         mmu.register_bypass_tool_command()
         if new and not old and mmu.gate_selected == TOOL_GATE_BYPASS:
-            mmu.set_bypass_path_unverified(True) # Its filament was never confirmed
+            mmu.mark_bypass_used() # Its filament was never confirmed
 
     def _on_macro_change(self, old, new):
         self._mmu_machine.mmu.init_macros()

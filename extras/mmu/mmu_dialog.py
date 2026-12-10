@@ -114,7 +114,8 @@ class MmuErrorDialog(MmuDialog):
         self.extra_buttons = []
 
     def buttons(self):
-        return self.extra_buttons + ([ABORT_BUTTON] if self.show_abort else []) + [RESUME_BUTTON, UNLOCK_BUTTON]
+        clear = [BYPASS_CLEAR_BUTTON] if self.mmu.bypass_clear_button_active() else [] # Not kept in extra_buttons: those are reset
+        return self.extra_buttons + clear + ([ABORT_BUTTON] if self.show_abort else []) + [RESUME_BUTTON, UNLOCK_BUTTON]
 
     def show_error(self, headline, reason, hint=None, context=None, still_paused=False, unlock_first=False):
         """

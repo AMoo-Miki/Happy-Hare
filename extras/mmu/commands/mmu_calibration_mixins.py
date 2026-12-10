@@ -210,6 +210,7 @@ class CalibrationMixin:
         End: filament in the same spot in bowden
         """
         mmu = self.mmu
+        mmu.check_gate_load_allowed() # slicer_bypass_tool: gate filament down the shared path
         mmu_unit = self.mmu_unit
         calibrator = mmu_unit.calibrator
         encoder = mmu_unit.encoder
@@ -287,6 +288,7 @@ class CalibrationMixin:
         Gate 0 is always calibrated with MMU_CALIBRATE_GEAR
         """
         mmu = self.mmu
+        mmu.check_gate_load_allowed() # slicer_bypass_tool: gate filament down the shared path
         mmu_unit = self.mmu_unit
         calibrator = mmu_unit.calibrator
         lgate = mmu_unit.local_gate(gate)

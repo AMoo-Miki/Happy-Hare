@@ -57,7 +57,7 @@ class MmuBypassClearCommand(BaseCommand):
         mmu.fix_started_state()
 
         try:
-            if mmu.is_printing():
+            if mmu.actively_printing():
                 raise MmuError("Pause the print first")
             if mmu.bypass_pending_tool >= 0:
                 raise MmuError("T%d is waiting. Press Resume to finish it" % mmu.bypass_pending_tool)

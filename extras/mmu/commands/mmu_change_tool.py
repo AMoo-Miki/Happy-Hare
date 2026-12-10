@@ -154,7 +154,7 @@ class MmuChangeToolCommand(BaseCommand):
 
         # A single-color file prints from the bypass, as without slicer_bypass_tool: its only tool is not a gate
         single_color_bypass = (
-            bypass_tool >= 0 and not to_bypass and mmu.is_in_print()
+            bypass_tool >= 0 and not to_bypass and mmu.actively_printing() # The slicer's T command: a person's in a pause is their choice
             and mmu.gate_selected == TOOL_GATE_BYPASS
             and len(mmu.slicer_tool_map.get('referenced_tools', [])) <= 1
             and mmu.slicer_tool_map.get('initial_tool') == slicer_tool
