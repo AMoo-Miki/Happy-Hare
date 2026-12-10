@@ -269,6 +269,9 @@ class MmuChangeToolCommand(BaseCommand):
                             for i in range(attempts):
                                 try:
                                     with mmu._wrap_residual_heating(do_purge):
+                                        if to_bypass and mmu.sensor_manager.check_sensor(SENSOR_EXTRUDER_ENTRY) is None:
+                                            # Checked before the gate unloads, so a refused change leaves it loaded
+                                            raise MmuError("The extruder entry sensor is disabled, so the bypass can't be checked. Enable it, then run T%d and resume" % slicer_tool)
                                         bypass_selected = bypass_tool >= 0 and mmu.gate_selected == TOOL_GATE_BYPASS
                                         if bypass_selected and not to_bypass:
                                             mmu._clear_bypass_for_gate(slicer_tool, form_tip=do_form_tip)

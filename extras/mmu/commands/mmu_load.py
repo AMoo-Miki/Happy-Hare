@@ -76,6 +76,8 @@ class MmuLoadCommand(BaseCommand):
                     mmu._note_toolchange("> %s" % mmu.selected_tool_string())
 
                     if extruder_only:
+                        if in_bypass:
+                            mmu.check_bypass_not_stranded("load it again")
                         # The filament pushes out what the last one left in the extruder, as a full load's does
                         try:
                             mmu.toolchange_purge_volume, mmu._slicer_purge_volume, mmu._material_purge_volume = mmu._calc_purge_volume(mmu._last_tool, mmu.tool_selected)

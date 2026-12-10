@@ -578,6 +578,7 @@ menu "Global software options"
     depends on MMU_HAS_SENSOR_EXTRUDER
     help
       1 makes T<number of gates> (T4 with 4 gates) the bypass for slicers; re-slice after adding gates.
+      Slice with one filament, the gates alone, or the gates plus the bypass; other counts are refused.
       Needs the extruder entry sensor. A change between a gate and the bypass pauses for a hand step:
       feeding the bypass to the gears, or pulling it out after it is cut, so it suits a first tool or
       rare changes. A single-color file still prints from a loaded bypass, which stays loaded at print

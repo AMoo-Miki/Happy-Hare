@@ -174,6 +174,7 @@ class MmuController(MmuFilamentMovement):
         self.calibrating = False        # True when calibrating
         self.bypass_filament = {}       # Bypass has no gate-map row so its filament attributes live here
         self.bypass_stranded = False    # A tool change cut the bypass; its filament may still be in the path above the gears
+        self.bypass_load_pending = False # With slicer_bypass_tool: the selected bypass needs a real load before a print resumes
         self.filament_pos = FILAMENT_POS_UNKNOWN
         self.filament_direction = DIRECTION_UNKNOWN
         self.action = ACTION_IDLE
@@ -3276,6 +3277,8 @@ class MmuController(MmuFilamentMovement):
             self.td1.release()
         previous = self.filament_pos
         changed = previous != state
+        if self.gate_selected == TOOL_GATE_BYPASS and state != FILAMENT_POS_LOADED:
+            self.bypass_load_pending = True # Only a load sequence clears it
         if changed:
             self.filament_pos = state
         # A repeated position can still carry a sensor-anchored homing result
@@ -3579,6 +3582,40 @@ class MmuController(MmuFilamentMovement):
             self.var_manager.set(VARS_MMU_BYPASS_STRANDED, stranded, write=True)
 
 
+    def check_bypass_not_stranded(self, retry_msg):
+        """
+        Refuses to load a bypass that a tool change cut while its end may still sit above the gears:
+        the entry sensor can't tell that end from filament the gears grip. Once the sensor reads
+        clear, the end was pulled out
+        """
+        if not self.bypass_stranded:
+            return
+        if self.sensor_manager.check_sensor(SENSOR_EXTRUDER_ENTRY) is False:
+            self.set_bypass_stranded(False)
+            return
+        raise MmuError(
+            "Bypass filament was cut above the extruder gears. Pull its end out of the toolhead path, then %s" % retry_msg
+        )
+
+
+    def check_path_clear_for_gate_load(self):
+        """
+        A gate load drives filament up to the extruder through the path the bypass shares, so it
+        must never start while cut bypass filament (or anything else) still fills that path
+        """
+        entry = self.sensor_manager.check_sensor(SENSOR_EXTRUDER_ENTRY)
+        if self.bypass_stranded:
+            if entry is False:
+                self.set_bypass_stranded(False)
+                return
+        elif self.bypass_tool() < 0 or entry is not True:
+            return
+        raise MmuError(
+            "Filament is still in the toolhead path above the extruder gears%s. Pull it out, then load the gate again"
+            % (" (the bypass was cut there)" if self.bypass_stranded else "")
+        )
+
+
     def slicer_tool_to_mmu_tool(self, tool):
         """Maps the bypass tool to TOOL_GATE_BYPASS; any other tool is unchanged"""
         return TOOL_GATE_BYPASS if tool >= 0 and tool == self.bypass_tool() else tool
@@ -3854,6 +3891,8 @@ class MmuController(MmuFilamentMovement):
                         f"'MMU_GATE_MAP GATE={gate} AVAILABLE=1'"
                     )
 
+            self.check_path_clear_for_gate_load()
+
             # Determine purge volume for toolchange/load. Valid only during toolchange/load operation
             self.toolchange_purge_volume, self._slicer_purge_volume, self._material_purge_volume = self._calc_purge_volume(self._last_tool, tool)
 
@@ -3869,6 +3908,7 @@ class MmuController(MmuFilamentMovement):
         try:
             self.log_debug('Loading bypass...')
             self.select_bypass()
+            self.bypass_load_pending = True # Until the load below completes
             entry = self.sensor_manager.check_sensor(SENSOR_EXTRUDER_ENTRY)
             if entry is None:
                 raise MmuError("The extruder entry sensor is disabled, so the bypass can't be checked. Enable it, then run T%d and resume" % self.bypass_tool())
@@ -3879,12 +3919,7 @@ class MmuController(MmuFilamentMovement):
                     "Bypass is empty. Push its filament down until the extruder gears grip it, "
                     "then run T%d and resume" % self.bypass_tool()
                 )
-            if self.bypass_stranded:
-                # The sensor can't tell a cut end above the gears from filament fed to them
-                raise MmuError(
-                    "Bypass filament was cut above the extruder gears. Pull its end out of the toolhead path, "
-                    "then run T%d again" % self.bypass_tool()
-                )
+            self.check_bypass_not_stranded("run T%d again" % self.bypass_tool())
             self.toolchange_purge_volume, self._slicer_purge_volume, self._material_purge_volume = self._calc_purge_volume(self._last_tool, TOOL_GATE_BYPASS)
             self.load_sequence(bowden_move=0., extruder_only=True, purge=purge)
         finally:
@@ -4986,11 +5021,12 @@ class MmuWrapperResumeCommand(BaseCommand):
                 self.mmu.log_always("Automatically set filament state to LOADED based on toolhead sensor")
             if (
                 self.mmu.bypass_tool() >= 0 and self.mmu.gate_selected == TOOL_GATE_BYPASS
-                and self.mmu.filament_pos != FILAMENT_POS_LOADED
+                and (self.mmu.filament_pos != FILAMENT_POS_LOADED or self.mmu.bypass_load_pending)
             ):
-                # With the bypass as a slicer tool a print never continues on an unloaded bypass
+                # With the bypass as a slicer tool a print only continues on a bypass that a load
+                # sequence fed to the nozzle (and purged), not one inferred from a sensor
                 raise MmuError(
-                    "Cannot resume because the bypass isn't loaded. Run T%d to load it, or the T command of a gate, then RESUME" % self.mmu.bypass_tool(),
+                    "Cannot resume because the bypass isn't loaded. Run T%d to load it (MMU_RECOVER LOADED=1 if it is already loaded to the nozzle), or the T command of a gate, then RESUME" % self.mmu.bypass_tool(),
                     hint="Run T%d (or a gate's T command) to finish the tool change, then RESUME" % self.mmu.bypass_tool()
                 )
             if self.mmu.filament_pos not in [FILAMENT_POS_UNLOADED, FILAMENT_POS_LOADED]:

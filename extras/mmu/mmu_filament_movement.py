@@ -2569,6 +2569,8 @@ class MmuFilamentMovement:
         """
         with self._wrap_residual_heating(purge if not skip_extruder else PURGE_NONE):
             self._load_sequence(bowden_move, skip_extruder, purge, extruder_only)
+        if self.gate_selected == TOOL_GATE_BYPASS and not skip_extruder:
+            self.bypass_load_pending = False # Fed to the nozzle by the extruder
 
 
     def _load_sequence(self, bowden_move, skip_extruder, purge, extruder_only):

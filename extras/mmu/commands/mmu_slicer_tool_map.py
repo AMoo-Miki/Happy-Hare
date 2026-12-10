@@ -140,13 +140,16 @@ class MmuSlicerToolMapCommand(BaseCommand):
                     )
 
                 should_calc = lambda x, y: x < num_slicer_tools and y < num_slicer_tools and x != y
-                # Build purge volume map (x=to_tool, y=from_tool)
+                # A row and column for the bypass only when the file has the bypass tool. Without them a
+                # change from the bypass takes the worst case of the column, as with no bypass tool
+                size = num_tools if 0 <= bypass_tool < num_slicer_tools else mmu.num_gates
+                # Build purge volume map (x=from_tool, y=to_tool)
                 mmu.gate_maps.slicer_tool_map['purge_volumes'] = [
                     [
                         calc(x, y) if should_calc(x, y) else 0
-                        for y in range(num_tools)
+                        for y in range(size)
                     ]
-                    for x in range(num_tools) # Includes the bypass tool, when there is one
+                    for x in range(size)
                 ]
             except ValueError as e:
                 raise gcmd.error("Error parsing PURGE_VOLUMES: %s" % str(e))

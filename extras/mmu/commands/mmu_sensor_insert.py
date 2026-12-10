@@ -93,6 +93,10 @@ class MmuSensorInsertCommand(BaseCommand):
                         mmu._check_pending_filament(gate)  # Have spool_id ready?
 
                 elif sensor == SENSOR_EXTRUDER_ENTRY:
+                    if mmu.bypass_stranded:
+                        # The sensor cleared before this insert, so the cut end was pulled out
+                        mmu.set_bypass_stranded(False)
+                        mmu.log_info("Bypass filament fed again after its cut end was pulled out")
                     if mmu.gate_selected != TOOL_GATE_BYPASS:
                         msg = "bypass not selected"
                     elif mmu.is_printing():
