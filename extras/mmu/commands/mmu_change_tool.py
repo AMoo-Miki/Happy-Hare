@@ -152,6 +152,16 @@ class MmuChangeToolCommand(BaseCommand):
         to_bypass = (tool == TOOL_GATE_BYPASS)
         target_gate = TOOL_GATE_BYPASS if to_bypass else mmu.ttg_map[tool]
 
+        if (
+            bypass_tool >= 0 and not to_bypass and mmu.is_in_print()
+            and mmu.gate_selected == TOOL_GATE_BYPASS and mmu.filament_pos == FILAMENT_POS_LOADED
+            and len(mmu.slicer_tool_map.get('referenced_tools', [])) <= 1
+            and mmu.slicer_tool_map.get('initial_tool') == slicer_tool
+        ):
+            # A single-color file printing from a loaded bypass, as without slicer_bypass_tool
+            mmu.log_always("Single color print from the bypass: ignoring T%d" % slicer_tool)
+            return
+
         toolchange_succeeded = False
         try:
             with mmu.wrap_sync_gear_to_extruder():
@@ -264,10 +274,12 @@ class MmuChangeToolCommand(BaseCommand):
                                             mmu._clear_bypass_for_gate(slicer_tool, form_tip=do_form_tip)
                                         elif bypass_selected and mmu.filament_pos != FILAMENT_POS_UNLOADED:
                                             # Cutting and reloading would leave the stub above the gears and report a false load
-                                            raise MmuError(
-                                                "Bypass filament state is uncertain. Check the bypass filament, run MMU_RECOVER, "
-                                                "then run T%d and resume" % slicer_tool
-                                            )
+                                            if mmu.sensor_manager.check_sensor(SENSOR_EXTRUDER_ENTRY) is not False:
+                                                raise MmuError(
+                                                    "Bypass filament state is uncertain. Pull its filament out of the toolhead path, "
+                                                    "then run T%d again" % slicer_tool
+                                                )
+                                            mmu.set_filament_pos_state(FILAMENT_POS_UNLOADED, silent=True)
                                         elif mmu.filament_pos != FILAMENT_POS_UNLOADED:
                                             mmu._unload_tool(form_tip=do_form_tip, prev_tool=prev_tool)
                                         if to_bypass:

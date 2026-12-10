@@ -317,6 +317,7 @@ VARS_MMU_TOOL_SELECTED               = "mmu_state_tool_selected"
 VARS_MMU_LAST_TOOL                   = "mmu_state_last_tool"
 VARS_MMU_FILAMENT_POS                = "mmu_state_filament_pos"
 VARS_MMU_BYPASS_FILAMENT             = "mmu_state_bypass_filament"
+VARS_MMU_BYPASS_STRANDED             = "mmu_state_bypass_stranded"     # slicer_bypass_tool: bypass cut by a tool change, its filament still above the gears
 VARS_MMU_FILAMENT_CUT_FRAGMENT       = "mmu_state_filament_cut_fragment"
 VARS_MMU_FILAMENT_REMAINING          = "mmu_state_filament_remaining"   # Legacy name of cut fragment: non-namespaced copy still written for UIs, namespaced copy only read as fallback
 VARS_MMU_FILAMENT_REMAINING_COLOR    = "mmu_state_filament_remaining_color"

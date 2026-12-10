@@ -575,15 +575,13 @@ menu "Global software options"
   config PARAM_SLICER_BYPASS_TOOL
     boolint "Let the slicer select the bypass as the tool after the last gate?"
     default 0
+    depends on MMU_HAS_SENSOR_EXTRUDER
     help
-      1 makes the tool one past the last gate (T4 with 4 gates) the bypass, so a slicer's next filament
-      after the gates prints from the bypass. The number moves with the gate count, so re-slice files
-      after adding gates. Changing to it unloads the gate and loads the bypass into the extruder; if
-      the bypass filament isn't in the toolhead yet (usual when a gate was loaded) it pauses so it can
-      be fed by hand. Changing from it to a gate unloads the bypass and pauses until its filament is
-      pulled out of the toolhead path. A single-color file still prints from a loaded bypass, and a
-      loaded bypass stays loaded at print end and cancel. Clients read the tool number from
-      printer.mmu.bypass_tool (-1 when off)
+      1 makes T<number of gates> (T4 with 4 gates) the bypass for slicers; re-slice after adding gates.
+      Needs the extruder entry sensor. A change between a gate and the bypass pauses for a hand step:
+      feeding the bypass to the gears, or pulling it out after it is cut, so it suits a first tool or
+      rare changes. A single-color file still prints from a loaded bypass, which stays loaded at print
+      end and cancel. Clients read the tool number from printer.mmu.bypass_tool (-1 when off)
 
 
 # -------------------------------------

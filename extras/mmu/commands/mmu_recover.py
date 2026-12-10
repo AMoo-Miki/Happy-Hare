@@ -94,7 +94,11 @@ class MmuRecoverCommand(BaseCommand):
                 # This is to be able to get out of "stuck in bypass" state
                 ts = mmu.sensor_manager.check_sensor(SENSOR_TOOLHEAD)
                 es = mmu.sensor_manager.check_sensor(SENSOR_EXTRUDER_ENTRY)
-                if ts or es:  # TODO use check_all_sensors() call when sensor_manager is fixed
+                if mmu.bypass_stranded and es and not ts:
+                    # Cut bypass filament above the gears reads the same as filament they grip
+                    mmu.log_always("Bypass filament was cut above the extruder gears, so it stays UNLOADED. Pull it out, or run MMU_RECOVER LOADED=1 if the gears grip it")
+                    mmu.set_filament_pos_state(FILAMENT_POS_UNLOADED, silent=True)
+                elif ts or es:  # TODO use check_all_sensors() call when sensor_manager is fixed
                     mmu.set_filament_pos_state(FILAMENT_POS_LOADED, silent=True)
                 else:
                     if es is None and ts is None:
@@ -104,6 +108,7 @@ class MmuRecoverCommand(BaseCommand):
                 return
 
             if loaded == 1:
+                mmu.set_bypass_stranded(False) # The user confirms the filament is loaded
                 mmu.set_filament_direction(DIRECTION_LOAD)
                 mmu.set_filament_pos_state(FILAMENT_POS_LOADED, silent=True)
             elif loaded == 0:

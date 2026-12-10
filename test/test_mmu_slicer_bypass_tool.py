@@ -113,6 +113,10 @@ class TestDefaultIsUnchanged(SlicerBypassCase):
         with self.assertRaises(Exception):
             self.hh.run_gcode('MMU_SLICER_TOOL_MAP TOOL=4 MATERIAL=PLA')
 
+    def test_the_bypass_temperature_is_unchanged(self):
+        self.mmu.bypass_filament = {'temperature': 250}
+        self.assertIsNone(self.mmu.bypass_slicer_temp())
+
     def test_a_tool_change_from_a_loaded_bypass_is_still_refused(self):
         self.load_bypass()
         self.gcode('MMU_CHANGE_TOOL TOOL=1', settle=3.0)
@@ -174,7 +178,7 @@ class TestBypassTool(SlicerBypassCase):
         self.assertEqual(len(unloads), 1)
 
         # Run again without pulling the filament: refused, with no motion and no second cut
-        self.hh.errors.clear()
+        self.hh.gcode.errors.clear()
         self.gcode('MMU_CHANGE_TOOL TOOL=1', settle=5.0)
         self.assertTrue(any('still in the toolhead path' in e for e in self.hh.errors), self.hh.errors)
         self.assertEqual(len(unloads), 1)
@@ -187,7 +191,7 @@ class TestBypassTool(SlicerBypassCase):
         self.gcode('MMU_CHANGE_TOOL TOOL=1', settle=5.0)
         self.mmu.set_filament_pos_state(FILAMENT_POS_IN_EXTRUDER, silent=True)
 
-        self.hh.errors.clear()
+        self.hh.gcode.errors.clear()
         self.gcode('MMU_CHANGE_TOOL TOOL=1', settle=5.0)
         self.assertTrue(any('still in the toolhead path' in e for e in self.hh.errors), self.hh.errors)
         self.assertEqual(len(unloads), 1)
@@ -208,6 +212,70 @@ class TestBypassTool(SlicerBypassCase):
         self.gcode('MMU_CHANGE_TOOL TOOL=1', settle=5.0)
         self.assertEqual(len(unloads), 1, 'the bypass was cut again after the pause')
         self.assert_gate_loaded(1)
+
+    def test_recover_does_not_mark_a_cut_bypass_loaded(self):
+        self.load_bypass()
+        self.gcode('MMU_CHANGE_TOOL TOOL=1', settle=5.0)
+        self.assertTrue(self.mmu.bypass_stranded)
+        self.gcode('MMU_RECOVER', settle=1.0)
+        self.assertEqual(self.mmu.filament_pos, FILAMENT_POS_UNLOADED)
+
+    def test_the_cut_bypass_is_remembered_across_restarts(self):
+        self.load_bypass()
+        self.gcode('MMU_CHANGE_TOOL TOOL=1', settle=5.0)
+        self.assertTrue(self.mmu.var_manager.get('mmu_state_bypass_stranded', False))
+
+    def test_a_cut_bypass_is_not_reloaded_until_its_end_is_pulled(self):
+        self.load_bypass()
+        self.gcode('MMU_CHANGE_TOOL TOOL=1', settle=5.0)
+        self.hh.gcode.errors.clear()
+        self.gcode('MMU_CHANGE_TOOL TOOL=4', settle=5.0)
+        self.assertTrue(any('cut above the extruder gears' in e for e in self.hh.errors), self.hh.errors)
+        self.assertNotEqual(self.mmu.filament_pos, FILAMENT_POS_LOADED)
+
+        self.set_entry_sensor(False) # Pulled out
+        self.hh.gcode.errors.clear()
+        self.gcode('MMU_CHANGE_TOOL TOOL=4', settle=5.0)
+        self.assertTrue(any('Bypass is empty' in e for e in self.hh.errors), self.hh.errors)
+        self.assertFalse(self.mmu.bypass_stranded)
+
+        self.set_entry_sensor(True) # Fed to the gears
+        self.hh.gcode.errors.clear()
+        self.gcode('MMU_CHANGE_TOOL TOOL=4', settle=5.0)
+        self.assertEqual(self.hh.errors, [])
+        self.assert_bypass_loaded()
+
+    def test_a_disabled_entry_sensor_stops_before_any_motion(self):
+        self.load_bypass()
+        unloads = self.count_bypass_unloads()
+        check_sensor = self.mmu.sensor_manager.check_sensor
+        self.mmu.sensor_manager.check_sensor = lambda name, *a, **k: None if name == 'extruder' else check_sensor(name, *a, **k)
+        self.gcode('MMU_CHANGE_TOOL TOOL=1', settle=5.0)
+        self.assertTrue(any('sensor is disabled' in e for e in self.hh.errors), self.hh.errors)
+        self.assertEqual(len(unloads), 0)
+        self.assert_bypass_loaded()
+
+    def test_resume_is_refused_until_the_bypass_tool_change_finishes(self):
+        self.gcode('MMU_CHANGE_TOOL TOOL=0', settle=5.0)
+        self.start_print()
+        self.gcode('MMU_CHANGE_TOOL TOOL=4', settle=5.0) # Empty bypass: pauses with the gate unloaded
+        self.assertTrue(self.mmu.is_mmu_paused())
+        self.set_entry_sensor(True) # Fed by hand, but T4 not run
+        self.hh.gcode.errors.clear()
+        self.gcode('RESUME', settle=2.0)
+        self.assertTrue(any("bypass isn't loaded" in e for e in self.hh.errors), self.hh.errors)
+        self.assertTrue(self.mmu.is_mmu_paused())
+
+    def test_a_single_color_print_ignores_its_tool_on_a_loaded_bypass(self):
+        self.load_bypass()
+        unloads = self.count_bypass_unloads()
+        self.gcode(
+            'MMU_START_SETUP INITIAL_TOOL=0 REFERENCED_TOOLS=0 '
+            'TOOL_COLORS=ffffff TOOL_TEMPS=220 TOOL_MATERIALS=PLA FILAMENT_NAMES=a', settle=2.0)
+        self.start_print()
+        self.gcode('MMU_CHANGE_TOOL TOOL=0', settle=3.0)
+        self.assertEqual(len(unloads), 0)
+        self.assert_bypass_loaded()
 
     def test_an_uncertain_bypass_is_not_cut_and_reloaded(self):
         self.load_bypass()

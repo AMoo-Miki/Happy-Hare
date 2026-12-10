@@ -149,7 +149,7 @@ class MmuMachineParameters(TunableParametersBase):
         ParamSpec('bypass_autoload',               'int',      1, section="FEATURES", guard=_guard_has_sensor(SENSOR_EXTRUDER_ENTRY), limits=dict(minval=0, maxval=1)),
         ParamSpec('bypass_runout',                 'int',      0, section="FEATURES", guard=_guard_has_sensor(SENSOR_EXTRUDER_ENTRY), limits=dict(minval=0, maxval=1)),
         ParamSpec('extruder_only_macros',          'int',      0, section="FEATURES", limits=dict(minval=0, maxval=1)),
-        ParamSpec('slicer_bypass_tool',            'int',      0, section="FEATURES", limits=dict(minval=0, maxval=1), on_change=_on_slicer_bypass_tool),
+        ParamSpec('slicer_bypass_tool',            'int',      0, section="FEATURES", guard=_guard_has_sensor(SENSOR_EXTRUDER_ENTRY), limits=dict(minval=0, maxval=1), on_change=_on_slicer_bypass_tool),
 
         # Logging
         # Level 4 (developer) no longer exists, but a saved 4 is still accepted and logs as trace
