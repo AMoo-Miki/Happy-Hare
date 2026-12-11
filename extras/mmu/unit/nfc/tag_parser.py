@@ -2722,6 +2722,9 @@ def parse_tag(raw, uid_hex: Optional[str] = None, trace=None) -> Optional[dict]:
             result = _try_qidi_box(flat_blocks)
             if result is not None:
                 trace("info", "parse_tag: matched QIDI Box blocks")
+                trace("debug", "parse_tag: QIDI Box material=%d color=%d manufacturer=%d sector 1 block 0 hex=%s",
+                      result["material_code"], result["color_code"], result["manufacturer_code"],
+                      flat_blocks[64:80].hex().upper())
                 return result
         trace("info", "parse_tag: no authenticated block parser matched")
         return None
