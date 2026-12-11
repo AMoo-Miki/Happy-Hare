@@ -123,7 +123,7 @@ class MmuSlicerToolMapCommand(BaseCommand):
             mmu.gate_maps.slicer_tool_map['total_toolchanges'] = total_toolchanges
             quiet = True
 
-        if single_tool_file is not None:
+        if single_tool_file is not None and bypass_tool >= 0:
             mmu.gate_maps.slicer_tool_map['single_tool_file'] = bool(single_tool_file)
             quiet = True
 

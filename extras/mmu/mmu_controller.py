@@ -3636,11 +3636,6 @@ class MmuController(MmuFilamentMovement):
     def log_bypass_startup_warnings(self):
         if self.p.slicer_bypass_tool and self.bypass_tool() < 0:
             self.log_error(self.bypass_tool_problem())
-        elif self.bypass_tool() >= 0 and not self.p.bypass_runout:
-            self.log_warning(
-                "Warning: slicer_bypass_tool is on but bypass_runout is off, so a bypass filament runout "
-                "prints air without pausing. Set bypass_runout: 1"
-            )
 
 
     def _bypass_flag_default(self):
@@ -3915,11 +3910,12 @@ class MmuController(MmuFilamentMovement):
         return FILAMENT_POS_IN_EXTRUDER if self._load_moved_filament else FILAMENT_POS_UNLOADED
 
 
-    def bypass_hand_change(self, slicer_tool, form_tip, purge, prev_tool=None, temp_tool=None):
+    def bypass_hand_change(self, slicer_tool, form_tip, purge, prev_tool=None, temp_tool=None, keep_loaded=False):
         """
         An in-print change that involves the bypass. The machine does only what is safe by itself (unload
         a gate, or separate a loaded bypass from the nozzle) and then pauses with the hand step the
-        person must do. RESUME finishes this exact change. Always raises MmuError (the pause)
+        person must do. RESUME finishes this exact change. Always raises MmuError (the pause).
+        With keep_loaded a loaded bypass is not even cut: Resume does that once a person has confirmed
         """
         to_bypass = self.slicer_tool_to_mmu_tool(slicer_tool) == TOOL_GATE_BYPASS
         if self.sensor_manager.check_sensor(SENSOR_EXTRUDER_ENTRY) is None:
@@ -3941,6 +3937,8 @@ class MmuController(MmuFilamentMovement):
         if self.is_mmu_paused():
             self._apply_pending_pause_temp()
         self.release_gripped_bypass()
+        if keep_loaded and self.gate_selected == TOOL_GATE_BYPASS and self.filament_pos == FILAMENT_POS_LOADED:
+            raise MmuError(BYPASS_KEPT_MSG, hint="Press Resume to cut and unload it, or cancel the print")
         if self.gate_selected == TOOL_GATE_BYPASS and self.filament_pos == FILAMENT_POS_LOADED:
             self._unload_bypass(form_tip=form_tip) # Form tip/cut once, extruder only
             raise MmuError(BYPASS_PULL_MSG, hint="Press Resume when it is out")

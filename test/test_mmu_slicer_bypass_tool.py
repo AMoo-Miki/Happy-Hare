@@ -100,8 +100,8 @@ class SlicerBypassCase(unittest.TestCase):
         self.assertTrue(self.mmu.is_printing())
 
     def slicer_map(self, bypass_temp=245, gate_temp=210):
-        """As MMU_START_SETUP does after the print starts"""
-        self.gcode('MMU_SLICER_TOOL_MAP RESET=1 %s' % ALL_FIVE_TOOLS)
+        """As MMU_START_SETUP does after the print starts, for a file whose tool list is known to have several tools"""
+        self.gcode('MMU_SLICER_TOOL_MAP RESET=1 %s SINGLE_TOOL_FILE=0' % ALL_FIVE_TOOLS)
         for tool in range(4):
             self.gcode('MMU_SLICER_TOOL_MAP TOOL=%d MATERIAL=PLA TEMP=%d' % (tool, gate_temp))
         self.gcode('MMU_SLICER_TOOL_MAP TOOL=4 MATERIAL=PETG TEMP=%d' % bypass_temp)
@@ -796,16 +796,6 @@ class TestBypassRunout(SlicerBypassCase):
             self.assertTrue(self.mmu.pause_resume.is_paused, 'a runout handler resumed the print without Resume')
             self.assert_paused(pending=1)
 
-    def test_a_startup_warning_says_a_bypass_runout_prints_air_without_the_option(self):
-        self.gcode('MMU_TEST_CONFIG bypass_runout=0')
-        start = len(self.hh.console)
-        self.mmu.log_bypass_startup_warnings()
-        self.assertTrue(any('prints air' in line for line in self.hh.console[start:]), self.hh.console[-5:])
-        self.gcode('MMU_TEST_CONFIG bypass_runout=1')
-        start = len(self.hh.console)
-        self.mmu.log_bypass_startup_warnings()
-        self.assertFalse(any('prints air' in line for line in self.hh.console[start:]))
-
 
 class TestUnverifiedState(SlicerBypassCase):
     """bypass_path_unverified: set by selecting or loading the bypass, cleared only by a person"""
@@ -1061,13 +1051,6 @@ class TestRestartWithTheBypass(unittest.TestCase):
         hh.boot(calibrate=True)
         self.assertFalse(hh.mmu.bypass_path_unverified)
         self.assertIsNone(hh.mmu.var_manager.get('mmu_state_bypass_path_unverified', None))
-
-    def test_the_startup_warning_about_bypass_runout_is_logged_when_it_is_off(self):
-        hh = self.boot()
-        hh.run_gcode('MMU_TEST_CONFIG bypass_runout=0')
-        start = len(hh.console)
-        hh.mmu.log_bypass_startup_warnings()
-        self.assertTrue(any('prints air' in line for line in hh.console[start:]))
 
 
 class TestMmuBypassClear(SlicerBypassCase):
@@ -1981,7 +1964,10 @@ class TestRound2Safety(SlicerBypassCase):
         unloads = self.single_color_start(referenced)
         self.gcode('MMU_START_CHECK', settle=3.0)
         self.gcode('MMU_START_LOAD_INITIAL_TOOL', settle=5.0)
-        self.assertEqual(len(unloads), 1, 'printed from the bypass with %r' % referenced)
+        # Not printed from the bypass, and not cut either: the file may be meant for it, so a person decides
+        self.assertEqual(unloads, [], 'cut a bypass for a file with no tool list: %r' % referenced)
+        self.assert_paused(pending=0)
+        self.assert_bypass_loaded()
 
     def test_a_file_with_no_referenced_tools_is_not_printed_from_a_loaded_bypass(self):
         self.assert_not_printed_from_the_bypass('')
@@ -2559,6 +2545,111 @@ class TestRound3OptionOffStatus(SlicerBypassCase):
         status = self.status()
         self.assertNotIn('bypass_path_unverified', status)
         self.assertNotIn('bypass_flush_owed', status)
+
+
+class TestRound3Runout(SlicerBypassCase):
+    """Round 3: with the option on, a bypass runout is always armed"""
+
+    EXTRUDER = 'default:extruder'
+
+    def suspended(self):
+        return self.mmu.sensor_manager.all_sensors_map[self.EXTRUDER].runout_helper.runout_suspended
+
+    def test_the_entry_sensor_is_armed_on_the_bypass_without_bypass_runout(self):
+        self.gcode('MMU_TEST_CONFIG bypass_runout=0')
+        self.load_bypass()
+        self.mmu._enable_filament_monitoring()
+        self.assertFalse(self.suspended(), 'the entry sensor is not armed with the bypass selected')
+
+    def test_a_gate_sensor_stays_disarmed_on_the_bypass(self):
+        self.load_bypass()
+        self.mmu._enable_filament_monitoring()
+        sensor = self.mmu.sensor_manager.all_sensors_map['mmu_entry_0']
+        self.assertTrue(sensor.runout_helper.runout_suspended)
+
+    def test_there_is_no_startup_warning_about_bypass_runout(self):
+        self.gcode('MMU_TEST_CONFIG bypass_runout=0')
+        start = len(self.hh.console)
+        self.mmu.log_bypass_startup_warnings()
+        self.assertFalse(any('prints air' in line for line in self.hh.console[start:]))
+
+
+class TestRound3NoToolList(SlicerBypassCase):
+    """Round 3: a file without a tool list may be meant for the bypass: it is kept, not cut"""
+
+    def start_on_the_bypass(self, **tool_map):
+        self.load_bypass()
+        self.start_print()
+        self.gcode('MMU_SLICER_TOOL_MAP RESET=1 %s' % ALL_FIVE_TOOLS)
+        for tool in range(4):
+            self.gcode('MMU_SLICER_TOOL_MAP TOOL=%d MATERIAL=PLA TEMP=210' % tool)
+        self.gcode('MMU_SLICER_TOOL_MAP TOOL=4 MATERIAL=PETG TEMP=245')
+        self.hh.gcode.errors.clear()
+
+    def test_the_first_gate_change_pauses_without_cutting_or_unloading(self):
+        self.start_on_the_bypass()
+        self.assertNotIn('single_tool_file', self.mmu.slicer_tool_map)
+        cuts = self.count_bypass_unloads()
+        self.gcode('MMU_CHANGE_TOOL TOOL=1', settle=5.0)
+        self.assert_paused(pending=1)
+        self.assertEqual(cuts, [], 'the bypass was cut')
+        self.assert_bypass_loaded()
+        self.assert_error('no tool list')
+
+    def test_resume_then_unloads_the_bypass_with_the_cut_and_finishes_the_change(self):
+        self.start_on_the_bypass()
+        cuts = self.count_bypass_unloads()
+        self.gcode('MMU_CHANGE_TOOL TOOL=1', settle=5.0)
+        self.resume()
+        self.assertEqual(len(cuts), 1, 'Resume did not cut and unload the bypass')
+        self.assert_paused(pending=1) # Its end still fills the path until a person pulls it out
+        self.set_entry_sensor(False)
+        self.resume()
+        self.assertEqual(self.hh.errors, [])
+        self.assert_gate_loaded(1)
+        self.assertEqual(len(cuts), 1)
+
+    def test_a_known_multi_tool_file_still_unloads_the_bypass_at_once(self):
+        self.load_bypass()
+        self.start_print()
+        self.slicer_map()
+        self.hh.gcode.errors.clear()
+        cuts = self.count_bypass_unloads()
+        self.gcode('MMU_CHANGE_TOOL TOOL=1', settle=5.0)
+        self.assertEqual(len(cuts), 1)
+        self.assert_paused(pending=1)
+
+    def test_the_start_macro_leaves_it_unknown_without_a_tool_list(self):
+        for referenced in ('', 'REFERENCED_TOOLS=!referenced_tools! ', 'REFERENCED_TOOLS="" '):
+            self.gcode(
+                'MMU_START_SETUP INITIAL_TOOL=0 %s'
+                'TOOL_COLORS=ffffff,000000,000000,000000,ff0000 TOOL_TEMPS=220,220,220,220,240 '
+                'TOOL_MATERIALS=PLA,PLA,PLA,PLA,PETG FILAMENT_NAMES=a,b,c,d,e' % referenced, settle=2.0)
+            self.assertNotIn('single_tool_file', self.mmu.slicer_tool_map, repr(referenced))
+
+    def test_the_start_macro_says_when_the_tool_list_is_known(self):
+        self.gcode(
+            'MMU_START_SETUP INITIAL_TOOL=0 REFERENCED_TOOLS=0,1 '
+            'TOOL_COLORS=ffffff,000000,000000,000000,ff0000 TOOL_TEMPS=220,220,220,220,240 '
+            'TOOL_MATERIALS=PLA,PLA,PLA,PLA,PETG FILAMENT_NAMES=a,b,c,d,e', settle=2.0)
+        self.assertIs(self.mmu.slicer_tool_map['single_tool_file'], False)
+        self.gcode(
+            'MMU_START_SETUP INITIAL_TOOL=0 REFERENCED_TOOLS=0 '
+            'TOOL_COLORS=ffffff,000000,000000,000000,ff0000 TOOL_TEMPS=220,220,220,220,240 '
+            'TOOL_MATERIALS=PLA,PLA,PLA,PLA,PETG FILAMENT_NAMES=a,b,c,d,e', settle=2.0)
+        self.assertIs(self.mmu.slicer_tool_map['single_tool_file'], True)
+
+
+class TestRound3OptionOffToolMap(SlicerBypassCase):
+
+    slicer_bypass_tool = 0
+
+    def test_the_start_macro_adds_no_single_tool_file_with_the_option_off(self):
+        self.gcode(
+            'MMU_START_SETUP INITIAL_TOOL=0 REFERENCED_TOOLS=0 '
+            'TOOL_COLORS=ffffff,000000,000000,000000 TOOL_TEMPS=220,220,220,220 '
+            'TOOL_MATERIALS=PLA,PLA,PLA,PLA FILAMENT_NAMES=a,b,c,d', settle=2.0)
+        self.assertNotIn('single_tool_file', self.status()['slicer_tool_map'])
 
 
 class OtherMachineChecks:

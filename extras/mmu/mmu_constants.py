@@ -103,6 +103,7 @@ BYPASS_PULL_MSG                = "Pull the bypass filament all the way out of th
 BYPASS_PULL_ANY_MSG            = "Pull out any bypass filament you can reach. A short end inside the toolhead is pushed out through the nozzle on Resume. Then press Resume"
 BYPASS_FLUSH_MARGIN            = 20.   # mm extruded past the entry sensor to gears distance to flush a bypass end out of the gears
 BYPASS_ENTRY_TO_GEARS_FALLBACK = 50.   # mm assumed when toolhead_entry_to_extruder is not set
+BYPASS_KEPT_MSG                = "This file has no tool list, so a loaded bypass was not cut or unloaded: the file may be meant for it. Press Resume to cut and unload it and change tool, or cancel the print"
 BYPASS_CAREFUL_MARGIN          = 100.  # mm the first gate load after the bypass leaves to the slow homing move
 
 FILAMENT_POS_NAME_MAP = {

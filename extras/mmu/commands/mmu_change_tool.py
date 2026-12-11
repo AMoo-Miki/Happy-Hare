@@ -163,6 +163,13 @@ class MmuChangeToolCommand(BaseCommand):
             mmu.log_always("Single color print from the bypass: ignoring T%d" % slicer_tool)
             return
 
+        # A file without a tool list may be meant for a loaded bypass: the slicer's T command to a gate pauses first
+        unknown_tool_file = (
+            bypass_tool >= 0 and not to_bypass and mmu.actively_printing()
+            and mmu.gate_selected == TOOL_GATE_BYPASS
+            and 'single_tool_file' not in mmu.slicer_tool_map
+        )
+
         toolchange_succeeded = False
         try:
             with mmu.wrap_sync_gear_to_extruder():
@@ -281,7 +288,8 @@ class MmuChangeToolCommand(BaseCommand):
                                         # isn't loaded waits for the bypass, not for its tool as a gate
                                         mmu.bypass_hand_change(
                                             bypass_tool if single_color_bypass else slicer_tool,
-                                            do_form_tip, do_purge, prev_tool=prev_tool, temp_tool=slicer_tool
+                                            do_form_tip, do_purge, prev_tool=prev_tool, temp_tool=slicer_tool,
+                                            keep_loaded=unknown_tool_file
                                         )
 
                                     else:

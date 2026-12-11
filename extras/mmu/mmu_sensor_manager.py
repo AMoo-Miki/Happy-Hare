@@ -668,12 +668,12 @@ class MmuSensorManager:
 
     def _bypass_runout_sensors(self):
         """
-        Sensors armed for runout while the bypass is selected (only with bypass_runout set):
-        those on the bypass filament path, which is the toolhead's own sensors. The MMU's gate
-        and hub sensors are not on that path, so an idle spool being pulled must stay a plain
-        remove event rather than pausing a bypass print
+        Sensors armed for runout while the bypass is selected (only with bypass_runout set, which
+        slicer_bypass_tool forces on): those on the bypass filament path, which is the toolhead's own
+        sensors. The MMU's gate and hub sensors are not on that path, so an idle spool being pulled
+        must stay a plain remove event rather than pausing a bypass print
         """
-        if not self.mmu.p.bypass_runout:
+        if not (self.mmu.p.bypass_runout or self.mmu.bypass_tool() >= 0):
             return set()
         return {sensor for name, sensor in self.bypass_sensors_map.items()
                 if name in (SENSOR_EXTRUDER_ENTRY, SENSOR_TOOLHEAD)}
