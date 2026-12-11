@@ -578,15 +578,11 @@ menu "Global software options"
     depends on MMU_HAS_SENSOR_EXTRUDER
     help
       1 makes T<number of gates> (T4 with 4 gates) the bypass for slicers; re-slice after adding gates.
-      A file that uses the bypass tool must be sliced with the gates plus the bypass; other files that
-      do not use it pass with a warning. Needs the extruder entry sensor, and bypass_runout is advised.
-      Nothing drives bypass filament, so every change between a gate and the bypass pauses for a hand
-      step and Resume finishes that exact change: feed the bypass until the gears grip it, or pull it
-      out of the toolhead. The sensor can stop a step but never approves one. Out of a print, the
-      toolhead path stays "unverified" after the bypass until you pull its filament out and run
-      MMU_BYPASS_CLEAR; no gate loads before that. A single-color file still prints from a loaded
-      bypass, which stays loaded at print end and cancel. Clients read the tool number from
-      printer.mmu.bypass_tool (-1 when off)
+      Needs the extruder entry sensor; bypass_runout is advised. Nothing drives bypass filament, so
+      every change between a gate and the bypass pauses for a hand step (feed the bypass until the
+      gears grip it, or pull it out of the toolhead) and Resume finishes that exact change. The sensor
+      can stop a step but never approves one. Out of a print, no gate loads after the bypass until you
+      pull its filament out and run MMU_BYPASS_CLEAR. Clients read printer.mmu.bypass_tool (-1 = off)
 
 
 # -------------------------------------
