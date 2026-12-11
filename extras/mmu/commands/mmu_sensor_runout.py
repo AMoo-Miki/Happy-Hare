@@ -146,8 +146,8 @@ class MmuSensorRunoutCommand(BaseCommand):
                             # Resume reloads the bypass once new filament is fed (or a gate's T command replaces it)
                             mmu.note_bypass_runout()
                             raise MmuError(
-                                "Bypass filament ran out. Feed new bypass filament down until the gears grip it, then press Resume (or run a gate's T command)",
-                                hint="Press Resume when it is fed"
+                                "Bypass filament ran out. Feed new bypass filament down until the gears grip it, then press Resume and keep pushing it in by hand while it loads (or run a gate's T command)",
+                                hint="Press Resume when it is fed, and keep pushing it in while it loads"
                             )
                         raise MmuError(
                             "Filament runout occurred at the extruder entry on %s (%s). Manual intervention is required"

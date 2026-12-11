@@ -104,6 +104,9 @@ class MmuSensorInsertCommand(BaseCommand):
                     elif mmu.bypass_tool() >= 0 and mmu.is_in_print():
                         # A paused bypass change loads (and purges) it when the print is resumed
                         msg = "a print is waiting for Resume to load the bypass"
+                    elif mmu.bypass_tool() >= 0 and (mmu.bypass_path_unverified or mmu.bypass_pending_tool >= 0):
+                        # The sensor alone never approves a bypass: a person's Load, Resume or MMU_BYPASS_CLEAR does
+                        msg = "the bypass is not confirmed by a person (run MMU_BYPASS_CLEAR, then feed it, or press Load)"
                     else:
                         mmu.log_debug("Autoloading extruder")
                         with mmu.wrap_suspend_filament_monitoring():

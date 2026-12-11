@@ -215,6 +215,13 @@ class TestDefaultIsUnchanged(SlicerBypassCase):
             self.mmu.recover_filament_pos()
             self.assertEqual(list(self.mmu.gate_status), before, 'gate 2 was changed by recovering the bypass')
 
+    def test_gear_moves_with_allow_bypass_are_not_refused_by_the_option(self):
+        self.load_bypass()
+        mark = len(self.hh.console)
+        self.gcode('MMU_TEST_MOVE MOVE=20 ALLOW_BYPASS=1')
+        self.assertEqual(self.hh.errors, [])
+        self.assertTrue(any('Moved 20.00mm' in line for line in self.hh.console[mark:]), 'the gear did not move')
+
 
 class TestBypassTool(SlicerBypassCase):
 
@@ -649,7 +656,7 @@ class TestHandshakeInAPrint(SlicerBypassCase):
         self.mmu.select_bypass()
         self.mmu.set_filament_pos_state(FILAMENT_POS_UNLOADED, silent=True)
         self.start_print()
-        self.gcode('MMU_SLICER_TOOL_MAP RESET=1 NUM_SLICER_TOOLS=1 INITIAL_TOOL=0')
+        self.gcode('MMU_SLICER_TOOL_MAP RESET=1 NUM_SLICER_TOOLS=1 INITIAL_TOOL=0 SINGLE_TOOL_FILE=1') # As MMU_START_SETUP does for a file with one real tool
         self.gcode('MMU_SLICER_TOOL_MAP TOOL=0 MATERIAL=PLA TEMP=215')
         self.hh.gcode.errors.clear()
         self.gcode('MMU_CHANGE_TOOL TOOL=0', settle=5.0)
@@ -1812,6 +1819,237 @@ class TestRound1Handshake(SlicerBypassCase):
             self.assertTrue(any('extruder entry sensor' in e for e in self.hh.errors[n:]), self.hh.errors)
         finally:
             sensors.update(saved)
+
+
+class TestRound2Safety(SlicerBypassCase):
+    """Review round 2, safety items 1 to 7"""
+
+    # ---- 1: the gear drives gate 0 with the bypass selected
+
+    def refused(self, cmd):
+        err = None
+        self.hh.gcode.errors.clear()
+        try:
+            self.hh.run_gcode(cmd)
+        except Exception as e:
+            err = str(e)
+        self.hh.settle(1.0)
+        return 'with the bypass selected' in (err or '') + self.error_text()
+
+    def test_raw_gear_moves_are_refused_while_the_bypass_is_selected_even_with_allow_bypass(self):
+        self.load_bypass()
+        self.mmu.set_bypass_path_unverified(False)
+        mark = len(self.hh.console)
+        for cmd in (
+            'MMU_TEST_MOVE MOVE=50 ALLOW_BYPASS=1',
+            'MMU_TEST_MOVE MOVE=-50 ALLOW_BYPASS=1',
+            'MMU_TEST_MOVE MOVE=50 MOTOR=gear+extruder ALLOW_BYPASS=1',
+            'MMU_TEST_HOMING_MOVE MOVE=50 MOTOR=gear ENDSTOP=default ALLOW_BYPASS=1',
+            '_MMU_STEP_MOVE MOVE=50 ALLOW_BYPASS=1',
+            '_MMU_STEP_HOMING_MOVE MOVE=50 ENDSTOP=default ALLOW_BYPASS=1',
+        ):
+            self.assertTrue(self.refused(cmd), '%s was not refused: %r' % (cmd, self.hh.errors))
+        self.assertFalse([l for l in self.hh.console[mark:] if l.startswith('Moved')], 'filament moved')
+
+    def test_raw_gear_moves_are_refused_with_an_unloaded_bypass_selected_too(self):
+        self.mmu.select_bypass()
+        self.mmu.set_filament_pos_state(FILAMENT_POS_UNLOADED, silent=True)
+        self.mmu.set_bypass_path_unverified(False)
+        mark = len(self.hh.console)
+        self.assertTrue(self.refused('MMU_TEST_MOVE MOVE=50'), self.hh.errors)
+        self.assertFalse([l for l in self.hh.console[mark:] if l.startswith('Moved')], 'filament moved')
+
+    def test_an_extruder_move_is_not_refused_with_the_bypass_selected(self):
+        self.load_bypass()
+        self.assertFalse(self.refused('MMU_TEST_MOVE MOVE=5 MOTOR=extruder ALLOW_BYPASS=1'), self.hh.errors)
+
+    def test_the_load_guards_refuse_a_gear_load_with_the_bypass_selected(self):
+        from extras.mmu.mmu_utils import MmuError
+        self.load_bypass()
+        self.mmu.set_bypass_path_unverified(False)
+        with self.assertRaises(MmuError):
+            self.mmu.check_gate_load_allowed()
+        with self.assertRaises(MmuError):
+            self.mmu.guard_load_sequence(False)
+        with self.assertRaises(MmuError):
+            self.mmu.load_sequence() # Not extruder only
+        self.mmu.check_gate_load_allowed(target_is_gate=True) # A gate about to be selected is another matter
+        self.mmu.guard_load_sequence(True) # The bypass's own load: the entry sensor sees fed filament
+
+    # ---- 2: a multi-colour file is not a single-colour one
+
+    def single_color_start(self, referenced):
+        self.load_bypass()
+        unloads = self.count_bypass_unloads()
+        self.gcode(
+            'MMU_START_SETUP INITIAL_TOOL=0 %s'
+            'TOOL_COLORS=ffffff,000000,000000,000000,ff0000 TOOL_TEMPS=220,220,220,220,240 '
+            'TOOL_MATERIALS=PLA,PLA,PLA,PLA,PETG FILAMENT_NAMES=a,b,c,d,e' % referenced, settle=2.0)
+        return unloads
+
+    def assert_not_printed_from_the_bypass(self, referenced):
+        unloads = self.single_color_start(referenced)
+        self.gcode('MMU_START_CHECK', settle=3.0)
+        self.gcode('MMU_START_LOAD_INITIAL_TOOL', settle=5.0)
+        self.assertEqual(len(unloads), 1, 'printed from the bypass with %r' % referenced)
+
+    def test_a_file_with_no_referenced_tools_is_not_printed_from_a_loaded_bypass(self):
+        self.assert_not_printed_from_the_bypass('')
+
+    def test_a_file_with_the_unreplaced_referenced_tools_placeholder_is_not_printed_from_a_loaded_bypass(self):
+        self.assert_not_printed_from_the_bypass('REFERENCED_TOOLS=!referenced_tools! ')
+
+    def test_a_file_with_an_empty_referenced_tools_is_not_printed_from_a_loaded_bypass(self):
+        self.assert_not_printed_from_the_bypass('REFERENCED_TOOLS="" ')
+
+    def test_a_file_whose_tools_are_not_known_changes_tool_from_a_loaded_bypass_in_a_print(self):
+        self.single_color_start('')
+        self.start_print()
+        self.hh.gcode.errors.clear()
+        self.gcode('MMU_CHANGE_TOOL TOOL=0', settle=5.0)
+        self.assert_paused(pending=0)
+
+    def test_a_file_with_one_real_tool_still_prints_from_a_loaded_bypass(self):
+        self.load_bypass()
+        unloads = self.count_bypass_unloads()
+        self.gcode(
+            'MMU_START_SETUP INITIAL_TOOL=2 REFERENCED_TOOLS=2 '
+            'TOOL_COLORS=ffffff TOOL_TEMPS=220 TOOL_MATERIALS=PLA FILAMENT_NAMES=a', settle=2.0)
+        self.gcode('MMU_START_LOAD_INITIAL_TOOL', settle=3.0)
+        self.start_print()
+        self.gcode('MMU_CHANGE_TOOL TOOL=2', settle=3.0)
+        self.assertEqual(len(unloads), 0)
+        self.assert_bypass_loaded()
+
+    # ---- 3 and 4: a failed bypass unload
+
+    def fail_unload_once(self):
+        from extras.mmu.mmu_utils import MmuError
+        unload_sequence = self.mmu.unload_sequence
+        def failing(*args, **kwargs):
+            raise MmuError('unload failed')
+        self.mmu.unload_sequence = failing
+        return lambda: setattr(self.mmu, 'unload_sequence', unload_sequence)
+
+    def test_resume_after_a_failed_bypass_unload_unloads_it_first_then_finishes(self):
+        self.print_on_bypass()
+        restore = self.fail_unload_once()
+        self.gcode('MMU_CHANGE_TOOL TOOL=1', settle=5.0)
+        self.assert_error('unload failed')
+        self.assert_paused(pending=1)
+        self.assertEqual(self.mmu.filament_pos, FILAMENT_POS_LOADED)
+        restore()
+        unloads = self.count_bypass_unloads()
+        self.resume()
+        self.assertEqual(len(unloads), 1, 'Resume did not unload the loaded bypass')
+        self.assertEqual(self.mmu.filament_pos, FILAMENT_POS_UNLOADED)
+        self.assert_paused(pending=1)
+        self.set_entry_sensor(False) # A person pulls the cut end
+        self.resume()
+        self.assertEqual(self.hh.errors, [])
+        self.assert_gate_loaded(1)
+        self.assertEqual(len(unloads), 1)
+
+    def cut_then_fail(self):
+        from extras.mmu.mmu_utils import MmuError
+        cuts = []
+        form_tip = self.mmu.form_tip_standalone
+        def cut_and_fail(*args, **kwargs):
+            result = form_tip(*args, **kwargs)
+            cuts.append(1)
+            if len(cuts) == 1:
+                raise MmuError('failed after the cut')
+            return result
+        self.mmu.form_tip_standalone = cut_and_fail
+        return cuts
+
+    def test_a_failure_after_the_cut_never_restores_loaded(self):
+        from extras.mmu.mmu_utils import MmuError
+        self.load_bypass()
+        cuts = self.cut_then_fail()
+        with self.assertRaises(MmuError):
+            self.mmu._unload_bypass(form_tip=FORM_TIP_STANDALONE)
+        self.assertEqual(len(cuts), 1, 'nothing was cut: the test is vacuous')
+        self.assertNotEqual(self.mmu.filament_pos, FILAMENT_POS_LOADED)
+
+    def test_a_change_after_a_failure_past_the_cut_does_not_cut_again(self):
+        self.print_on_bypass()
+        cuts = self.cut_then_fail()
+        self.gcode('MMU_CHANGE_TOOL TOOL=1', settle=5.0)
+        self.assert_error('failed after the cut')
+        self.assertEqual(len(cuts), 1)
+        self.set_entry_sensor(False)
+        self.resume()
+        self.assertEqual(len(cuts), 1, 'the bypass was cut twice')
+        self.assert_gate_loaded(1)
+
+    def test_a_failure_before_the_cut_still_restores_loaded(self):
+        from extras.mmu.mmu_utils import MmuError
+        self.load_bypass()
+        def failing(*args, **kwargs):
+            raise MmuError('failed early')
+        self.mmu._spoolman_activate_spool = failing # The first thing unload_sequence does
+        with self.assertRaises(MmuError):
+            self.mmu._unload_bypass(form_tip=FORM_TIP_STANDALONE)
+        self.assertEqual(self.mmu.filament_pos, FILAMENT_POS_LOADED)
+
+    # ---- 5: out of a print the gates are not locked out for a screen-only user
+
+    def test_out_of_a_print_a_refused_gate_load_offers_the_clear_bypass_dialog(self):
+        self.mmu.set_bypass_path_unverified(True)
+        self.gcode('MMU_SELECT GATE=1', settle=3.0)
+        mark = len(self.hh.gcode.raw)
+        self.gcode('MMU_LOAD', settle=5.0)
+        self.assert_error('MMU_BYPASS_CLEAR')
+        prompts = [m for m in self.hh.gcode.raw[mark:] if 'action:prompt_' in m]
+        self.assertTrue(any('prompt_footer_button CLEAR BYPASS|MMU_BYPASS_CLEAR|warning' in p for p in prompts), prompts)
+        self.assertTrue(any('prompt_show' in p for p in prompts), prompts)
+        self.assertTrue(self.mmu.bypass_clear_button_active())
+        self.set_entry_sensor(False)
+        self.gcode('MMU_BYPASS_CLEAR')
+        self.assertFalse(self.mmu.bypass_clear_button_active())
+
+    # ---- 6: a bypass runout leaves a flush owed and tells the person to keep pushing
+
+    def test_a_bypass_runout_owes_a_flush_and_asks_for_the_new_filament_to_be_pushed_in(self):
+        self.gcode('MMU_TEST_CONFIG bypass_runout=1')
+        self.print_on_bypass()
+        self.mmu.set_bypass_flush_owed(False)
+        self.hh.sensor('extruder').set(False)
+        self.hh.settle(3.0)
+        self.assert_paused(pending=4)
+        self.assertTrue(self.mmu.bypass_flush_owed)
+        self.assertIn('while it loads', self.error_text())
+
+    # ---- 7: autoload never approves on the sensor alone
+
+    def autoload_after_feeding(self):
+        self.gcode('MMU_TEST_CONFIG bypass_autoload=1')
+        self.mmu.select_bypass()
+        self.mmu.set_filament_pos_state(FILAMENT_POS_UNLOADED, silent=True)
+        self.set_entry_sensor(False)
+
+    def test_autoload_does_not_load_while_the_path_is_unverified(self):
+        self.autoload_after_feeding()
+        self.assertTrue(self.mmu.bypass_path_unverified)
+        self.hh.sensor('extruder').set(True)
+        self.hh.settle(3.0)
+        self.assertEqual(self.mmu.filament_pos, FILAMENT_POS_UNLOADED)
+
+    def test_autoload_does_not_load_while_a_bypass_change_is_pending(self):
+        self.autoload_after_feeding()
+        self.mmu.set_bypass_path_unverified(False)
+        self.mmu.set_bypass_pending(4, FORM_TIP_SLICER, PURGE_SLICER)
+        self.hh.sensor('extruder').set(True)
+        self.hh.settle(3.0)
+        self.assertEqual(self.mmu.filament_pos, FILAMENT_POS_UNLOADED)
+
+    def test_autoload_loads_once_a_person_confirmed_the_path(self):
+        self.autoload_after_feeding()
+        self.gcode('MMU_BYPASS_CLEAR')
+        self.hh.sensor('extruder').set(True)
+        self.hh.settle(5.0)
+        self.assertEqual(self.mmu.filament_pos, FILAMENT_POS_LOADED)
 
 
 class TestOptionOffOnOtherMachines(unittest.TestCase):

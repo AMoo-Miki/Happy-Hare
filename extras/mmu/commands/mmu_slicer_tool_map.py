@@ -42,6 +42,7 @@ class MmuSlicerToolMapCommand(BaseCommand):
         + "NUM_SLICER_TOOLS = # (optional, <= num_gates)\n"
         + "AUTOMAP          = [none|filament_name|spool_id|material|closest_color|color] Set automap strategy\n"
         + "SKIP_AUTOMAP     = 1 Skip automap for next print (one-print option)\n"
+        + "SINGLE_TOOL_FILE = [0|1] The file's tools were supplied and are exactly one (slicer_bypass_tool prints it from a loaded bypass)\n"
         + "(no parameters for status report)\n"
     )
     HELP_SUPPLEMENT = (
@@ -89,6 +90,7 @@ class MmuSlicerToolMapCommand(BaseCommand):
         num_slicer_tools = gcmd.get_int('NUM_SLICER_TOOLS', mmu.num_gates, minval=1, maxval=num_tools)
         automap_strategy = gcmd.get('AUTOMAP', None)
         skip_automap = gcmd.get_int('SKIP_AUTOMAP', None, minval=0, maxval=1)
+        single_tool_file = gcmd.get_int('SINGLE_TOOL_FILE', None, minval=0, maxval=1)
 
         # Ensure webhooks always sees a change if we edit map
         mmu.gate_maps.slicer_tool_map = dict(mmu.gate_maps.slicer_tool_map)
@@ -119,6 +121,10 @@ class MmuSlicerToolMapCommand(BaseCommand):
 
         if total_toolchanges is not None:
             mmu.gate_maps.slicer_tool_map['total_toolchanges'] = total_toolchanges
+            quiet = True
+
+        if single_tool_file is not None:
+            mmu.gate_maps.slicer_tool_map['single_tool_file'] = bool(single_tool_file)
             quiet = True
 
         if purge_volumes != "":

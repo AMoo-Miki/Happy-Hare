@@ -34,7 +34,7 @@ from .mmu_print_state_machine   import MmuPrintStateMachine
 from .mmu_gate_maps             import MmuGateMaps
 from .mmu_td1                   import MmuTd1Bridge
 from .mmu_nfc_arbiter           import MmuNfcFieldArbiter
-from .mmu_dialog                import MmuErrorDialog
+from .mmu_dialog                import MmuErrorDialog, BYPASS_CLEAR_BUTTON, BYPASS_DIALOG_TITLE, dialog_lines
 from .commands                  import COMMAND_REGISTRY
 from .commands.mmu_base_command import *
 
@@ -176,6 +176,7 @@ class MmuController(MmuFilamentMovement):
         self.bypass_path_unverified = self._saved_bypass_path_unverified() # With slicer_bypass_tool: bypass filament may still be in the shared path. Persisted, never cleared by reinit()
         self.bypass_flush_owed = self._saved_bypass_flush_owed() # ... and the extruder may still grip a bypass end: flushed before a gate loads. Persisted
         self._bypass_clear_offered = False # The pause dialog offers MMU_BYPASS_CLEAR
+        self._unload_tip_started = False # Set by unload_sequence once it forms a tip or cuts (a bypass unload that fails after is never restored to LOADED)
         self._bypass_pending = None     # With slicer_bypass_tool: the tool change a pause waits for a person to finish (memory only)
         self.filament_pos = FILAMENT_POS_UNKNOWN
         self.filament_direction = DIRECTION_UNKNOWN
@@ -3715,10 +3716,16 @@ class MmuController(MmuFilamentMovement):
         return target
 
 
-    def _offer_bypass_clear(self):
-        """Offers MMU_BYPASS_CLEAR in the pause dialog. Never while a pending change waits for Resume"""
-        if self.is_in_print() and self.bypass_pending_tool < 0:
-            self._bypass_clear_offered = True
+    def _offer_bypass_clear(self, reason=None):
+        """
+        Offers MMU_BYPASS_CLEAR: in the pause dialog in a print, or as a dialog of its own out of one so a person
+        with only a screen can confirm it too. Never while a pending change waits for Resume
+        """
+        if self.bypass_pending_tool >= 0:
+            return
+        self._bypass_clear_offered = True
+        if not self.is_in_print() and reason and self.p.show_error_dialog:
+            self.error_dialog.show(BYPASS_DIALOG_TITLE, dialog_lines(reason), footer_buttons=[BYPASS_CLEAR_BUTTON])
 
 
     def _withdraw_bypass_clear_offer(self):
@@ -3733,16 +3740,22 @@ class MmuController(MmuFilamentMovement):
         """
         Gate filament must never enter the path the bypass shares while bypass filament may be in it:
         it can jam the toolhead. Refused while a person has not confirmed the path clear. With
-        sensor_veto the entry sensor must also see nothing (a veto only: a clear sensor proves nothing)
+        sensor_veto the entry sensor must also see nothing (a veto only: a clear sensor proves nothing).
+        With the bypass selected the gear would still drive gate 0, so it never moves then
         """
-        if self.bypass_tool() < 0 or (self.gate_selected < 0 and not target_is_gate):
+        if self.bypass_tool() < 0:
+            return
+        if self.gate_selected == TOOL_GATE_BYPASS and not target_is_gate:
+            raise MmuError(
+                "The gear can't move with the bypass selected: it would drive gate 0's filament. Select a gate first",
+                hint="Select a gate, then %s" % retry
+            )
+        if self.gate_selected < 0 and not target_is_gate:
             return
         if self.bypass_path_unverified:
-            self._offer_bypass_clear()
-            raise MmuError(
-                "Pull the bypass filament all the way out of the toolhead, then run MMU_BYPASS_CLEAR and %s" % retry,
-                hint="Pull the bypass filament out, run MMU_BYPASS_CLEAR, then %s" % retry
-            )
+            reason = "Pull the bypass filament all the way out of the toolhead, then run MMU_BYPASS_CLEAR and %s" % retry
+            self._offer_bypass_clear(reason)
+            raise MmuError(reason, hint="Pull the bypass filament out, run MMU_BYPASS_CLEAR, then %s" % retry)
         if sensor_veto:
             entry = self.sensor_manager.check_sensor(SENSOR_EXTRUDER_ENTRY)
             if entry is None:
@@ -3778,6 +3791,8 @@ class MmuController(MmuFilamentMovement):
         if self.bypass_tool() < 0:
             return
         if self.gate_selected == TOOL_GATE_BYPASS:
+            if not extruder_only:
+                self.check_gate_load_allowed() # Refuses: the gear would drive gate 0
             self.mark_bypass_used() # Every bypass load attempt starts unverified
             self.check_bypass_load_allowed()
         elif self.gate_selected >= 0 and not extruder_only:
@@ -3956,6 +3971,15 @@ class MmuController(MmuFilamentMovement):
         entry = self.sensor_manager.check_sensor(SENSOR_EXTRUDER_ENTRY)
         confirm = False
 
+        if not to_bypass and self.gate_selected == TOOL_GATE_BYPASS and self.filament_pos == FILAMENT_POS_LOADED:
+            # A failed unload left the bypass loaded: unload it as bypass_hand_change does (once), then check the sensor
+            if entry is None:
+                raise MmuError("The extruder entry sensor is disabled, so the bypass can't be checked. Enable it, then press Resume")
+            with self.wrap_sync_gear_to_extruder():
+                with self.wrap_suspend_filament_monitoring():
+                    self._unload_bypass(form_tip=pending['form_tip'])
+            entry = self.sensor_manager.check_sensor(SENSOR_EXTRUDER_ENTRY)
+
         if to_bypass:
             if self.gate_selected == TOOL_GATE_BYPASS and self.filament_pos == FILAMENT_POS_LOADED:
                 self.log_always("Bypass is already loaded")
@@ -4019,6 +4043,7 @@ class MmuController(MmuFilamentMovement):
     def note_bypass_runout(self):
         """The bypass filament ran out in a print: it is unloaded, and Resume reloads it once fed"""
         self.set_filament_pos_state(FILAMENT_POS_UNLOADED, silent=True)
+        self.set_bypass_flush_owed(True) # The old end may still be gripped below the entry sensor
         self.set_bypass_pending(self.bypass_tool(), FORM_TIP_SLICER, PURGE_SLICER)
         if self.is_mmu_paused():
             self._apply_pending_pause_temp()
@@ -4344,11 +4369,13 @@ class MmuController(MmuFilamentMovement):
         self._set_last_tool(TOOL_GATE_BYPASS)
         previous = self.filament_pos
         self.set_filament_pos_state(FILAMENT_POS_IN_EXTRUDER, silent=True) # Ensure tool tip is performed
+        self._unload_tip_started = False
         try:
             self.unload_sequence(bowden_move=0., form_tip=form_tip, extruder_only=True)
         except (MmuError, self.printer.command_error):
-            if previous == FILAMENT_POS_LOADED and self.bypass_tool() >= 0:
-                self.set_filament_pos_state(FILAMENT_POS_LOADED, silent=True) # It never completed, so it did not cut: Unload still works
+            if previous == FILAMENT_POS_LOADED and self.bypass_tool() >= 0 and not self._unload_tip_started:
+                self.set_filament_pos_state(FILAMENT_POS_LOADED, silent=True) # Failed before any tip forming or cut, so Unload still works
+            # After the cut it stays as the sequence left it (never LOADED): a repeat must not cut a second time
             raise
         self.set_filament_pos_state(FILAMENT_POS_UNLOADED)
 

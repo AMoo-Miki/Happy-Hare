@@ -117,8 +117,11 @@ class MoveMixin:
     """
 
     def _check_gear_move_allowed(self, gcmd, motor, move):
-        """slicer_bypass_tool: a raw gear move that pushes gate filament toward the shared path waits for a person"""
-        if move > 0 and motor != "extruder" and self.mmu.gate_selected >= 0:
+        """
+        slicer_bypass_tool: a raw gear move that pushes gate filament toward the shared path waits for a person,
+        and none is made with the bypass selected (the gear would drive gate 0)
+        """
+        if motor != "extruder" and (self.mmu.gate_selected == TOOL_GATE_BYPASS or (move > 0 and self.mmu.gate_selected >= 0)):
             try:
                 self.mmu.check_gate_load_allowed(retry="move again")
             except MmuError as ee:

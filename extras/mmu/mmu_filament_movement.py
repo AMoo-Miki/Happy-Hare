@@ -2958,6 +2958,9 @@ class MmuFilamentMovement:
                 self.log_debug("Tip forming skipped because no 'form_tip_macro' is configured")
                 do_form_tip = FORM_TIP_NONE
 
+            if do_form_tip in (FORM_TIP_SLICER, FORM_TIP_STANDALONE):
+                self._unload_tip_started = True # From here the filament may be cut: a failure is never undone (see _unload_bypass)
+
             if do_form_tip == FORM_TIP_SLICER:
                 # Slicer was responsible for the tip, but the user must set the slicer_tip_park_pos
                 park_pos = self.p.slicer_tip_park_pos

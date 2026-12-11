@@ -156,7 +156,7 @@ class MmuChangeToolCommand(BaseCommand):
         single_color_bypass = (
             bypass_tool >= 0 and not to_bypass and mmu.actively_printing() # The slicer's T command: a person's in a pause is their choice
             and mmu.gate_selected == TOOL_GATE_BYPASS
-            and len(mmu.slicer_tool_map.get('referenced_tools', [])) <= 1
+            and mmu.slicer_tool_map.get('single_tool_file', False) # Only a file whose tools were supplied, and are one
             and mmu.slicer_tool_map.get('initial_tool') == slicer_tool
         )
         if single_color_bypass and mmu.filament_pos == FILAMENT_POS_LOADED:

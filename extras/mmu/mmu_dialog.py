@@ -14,6 +14,7 @@
 import re
 
 ERROR_DIALOG_TITLE = "Happy Hare Pause Notice"
+BYPASS_DIALOG_TITLE = "Happy Hare Bypass Notice"
 DIALOG_RESUME_HINT = "After fixing, press RESUME to continue printing (UNLOCK restores the nozzle temperature first)"
 
 # Footer buttons, left to right. UNLOCK is usually the first step (reheat, then fix) so is the right-most, primary button
