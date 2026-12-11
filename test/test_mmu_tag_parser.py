@@ -620,6 +620,21 @@ type                           = PLA
 """
 
 
+class TestQidiTrace(unittest.TestCase):
+    """A QIDI tag's raw codes go to the debug trace, so a wrong brand or colour can be checked against the tag."""
+
+    def test_the_debug_trace_shows_the_codes_and_the_raw_block(self):
+        image = qidi_image(38, 7, 1)
+        blocks = {n: image[n * 16:(n + 1) * 16] for n in range(64) if n % 4 != 3}
+        seen = []
+        info = tag_parser.parse_tag({"blocks": blocks},
+                                    trace=lambda level, msg, *a: seen.append((level, msg % a)))
+        self.assertEqual(info["tag_format"], "qidi")
+        debug = [line for level, line in seen if level == "debug"]
+        self.assertTrue(any("material=38 color=7 manufacturer=1" in line and
+                            "260701" + "00" * 13 in line for line in debug), debug)
+
+
 class TestQidiFilamentList(unittest.TestCase):
     """nfc_qidi_filament_list: a QIDI officiall_filas_list.cfg names the codes on QIDI tags."""
 
