@@ -70,7 +70,10 @@ class MmuLoadCommand(BaseCommand):
             with mmu.wrap_sync_gear_to_extruder():
                 with mmu.wrap_suspend_filament_monitoring(): # Don't want runout accidentally triggering during filament load
                     if mmu.filament_pos != FILAMENT_POS_UNLOADED:
-                        mmu.log_always("Filament already loaded")
+                        if in_bypass and mmu.bypass_tool() >= 0 and mmu.filament_pos != FILAMENT_POS_LOADED:
+                            mmu.log_always("Bypass is not loaded but its filament may be in the extruder. Press Unload to release it, then feed it and load again")
+                        else:
+                            mmu.log_always("Filament already loaded")
                         return
 
                     mmu._note_toolchange("> %s" % mmu.selected_tool_string())
@@ -100,4 +103,5 @@ class MmuLoadCommand(BaseCommand):
             ee = mmu.mmu_error_from(ee)
             mmu.handle_mmu_error(ee.with_context("Occurred when loading tool: %s" % mmu._last_toolchange))
             if mmu.tool_selected == TOOL_GATE_BYPASS:
-                mmu.set_filament_pos_state(FILAMENT_POS_UNKNOWN)
+                # With slicer_bypass_tool a bypass is loaded or it is not: a failed load is not "unknown"
+                mmu.set_filament_pos_state(mmu.failed_bypass_load_pos() if mmu.bypass_tool() >= 0 else FILAMENT_POS_UNKNOWN)

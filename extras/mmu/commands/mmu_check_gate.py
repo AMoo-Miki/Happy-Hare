@@ -308,7 +308,10 @@ class MmuCheckGateCommand(BaseCommand):
                                     raise MmuError("Failure re-selecting Tool %d:\n%s" % (tool_selected, str(ee)))
                             else:
                                 # At least restore the selected tool, but don't re-load filament
-                                mmu.select_tool(tool_selected)
+                                if tool_selected == TOOL_GATE_BYPASS and mmu.bypass_tool() >= 0:
+                                    mmu.select_bypass() # select_tool() can't: the last checked gate would stay selected
+                                else:
+                                    mmu.select_tool(tool_selected)
 
                             if not quiet:
                                 mmu.log_info(mmu._mmu_visual_to_string(), color=True)

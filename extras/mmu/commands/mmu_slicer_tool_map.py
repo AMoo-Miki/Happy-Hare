@@ -42,6 +42,7 @@ class MmuSlicerToolMapCommand(BaseCommand):
         + "NUM_SLICER_TOOLS = # (optional, <= num_gates)\n"
         + "AUTOMAP          = [none|filament_name|spool_id|material|closest_color|color] Set automap strategy\n"
         + "SKIP_AUTOMAP     = 1 Skip automap for next print (one-print option)\n"
+        + "SINGLE_TOOL_FILE = [0|1] The file's tools were supplied and are exactly one (slicer_bypass_tool prints it from a loaded bypass)\n"
         + "(no parameters for status report)\n"
     )
     HELP_SUPPLEMENT = (
@@ -89,6 +90,7 @@ class MmuSlicerToolMapCommand(BaseCommand):
         num_slicer_tools = gcmd.get_int('NUM_SLICER_TOOLS', mmu.num_gates, minval=1, maxval=num_tools)
         automap_strategy = gcmd.get('AUTOMAP', None)
         skip_automap = gcmd.get_int('SKIP_AUTOMAP', None, minval=0, maxval=1)
+        single_tool_file = gcmd.get_int('SINGLE_TOOL_FILE', None, minval=0, maxval=1)
 
         # Ensure webhooks always sees a change if we edit map
         mmu.gate_maps.slicer_tool_map = dict(mmu.gate_maps.slicer_tool_map)
@@ -121,6 +123,10 @@ class MmuSlicerToolMapCommand(BaseCommand):
             mmu.gate_maps.slicer_tool_map['total_toolchanges'] = total_toolchanges
             quiet = True
 
+        if single_tool_file is not None and bypass_tool >= 0:
+            mmu.gate_maps.slicer_tool_map['single_tool_file'] = bool(single_tool_file)
+            quiet = True
+
         if purge_volumes != "":
             try:
                 volumes = list(map(float, purge_volumes.split(',')))
@@ -140,13 +146,16 @@ class MmuSlicerToolMapCommand(BaseCommand):
                     )
 
                 should_calc = lambda x, y: x < num_slicer_tools and y < num_slicer_tools and x != y
-                # Build purge volume map (x=to_tool, y=from_tool)
+                # A row and column for the bypass only when the file has the bypass tool. Without them a
+                # change from the bypass takes the worst case of the column, as with no bypass tool
+                size = num_tools if 0 <= bypass_tool < num_slicer_tools else mmu.num_gates
+                # Build purge volume map (x=from_tool, y=to_tool)
                 mmu.gate_maps.slicer_tool_map['purge_volumes'] = [
                     [
                         calc(x, y) if should_calc(x, y) else 0
-                        for y in range(mmu.num_gates)
+                        for y in range(size)
                     ]
-                    for x in range(mmu.num_gates)
+                    for x in range(size)
                 ]
             except ValueError as e:
                 raise gcmd.error("Error parsing PURGE_VOLUMES: %s" % str(e))
@@ -162,7 +171,12 @@ class MmuSlicerToolMapCommand(BaseCommand):
                 msg += " (Purge volume map loaded)\n" if colors > 1 and have_purge_map else "\n"
                 for t, params in mmu.gate_maps.slicer_tool_map['tools'].items():
                     if params['in_use'] or detail:
-                        where = "bypass" if int(t) == bypass_tool else "gate %d" % mmu.ttg_map[int(t)]
+                        if int(t) == bypass_tool:
+                            where = "bypass"
+                        elif int(t) < mmu.num_gates:
+                            where = "gate %d" % mmu.ttg_map[int(t)]
+                        else:
+                            where = "no gate"
                         msg += "T%d (%s, %s, %s, %d%sC)" % (int(t), where, params['material'], params['color'], params['temp'], UI_DEGREE)
                         msg += " Not used\n" if detail and not params['in_use'] else "\n"
                 if mmu.gate_maps.slicer_tool_map.get('initial_tool') is not None:

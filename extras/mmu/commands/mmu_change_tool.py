@@ -152,6 +152,24 @@ class MmuChangeToolCommand(BaseCommand):
         to_bypass = (tool == TOOL_GATE_BYPASS)
         target_gate = TOOL_GATE_BYPASS if to_bypass else mmu.ttg_map[tool]
 
+        # A single-color file prints from the bypass, as without slicer_bypass_tool: its only tool is not a gate
+        single_color_bypass = (
+            bypass_tool >= 0 and not to_bypass and mmu.actively_printing() # The slicer's T command: a person's in a pause is their choice
+            and mmu.gate_selected == TOOL_GATE_BYPASS
+            and mmu.slicer_tool_map.get('single_tool_file', False) # Only a file whose tools were supplied, and are one
+            and mmu.slicer_tool_map.get('initial_tool') == slicer_tool
+        )
+        if single_color_bypass and mmu.filament_pos == FILAMENT_POS_LOADED:
+            mmu.log_always("Single color print from the bypass: ignoring T%d" % slicer_tool)
+            return
+
+        # A file without a tool list may be meant for a loaded bypass: the slicer's T command to a gate pauses first
+        unknown_tool_file = (
+            bypass_tool >= 0 and not to_bypass and mmu.actively_printing()
+            and mmu.gate_selected == TOOL_GATE_BYPASS
+            and 'single_tool_file' not in mmu.slicer_tool_map
+        )
+
         toolchange_succeeded = False
         try:
             with mmu.wrap_sync_gear_to_extruder():
@@ -253,26 +271,29 @@ class MmuChangeToolCommand(BaseCommand):
 
                         # Load attempts
                         attempts = 2 if mmu.p.retry_tool_change_on_error and (mmu.is_printing() or standalone) else 1 # TODO Replace with inattention timer
-                        if to_bypass or mmu.gate_selected == TOOL_GATE_BYPASS:
-                            attempts = 1 # The bypass has no MMU drive, so a retry can't recover its filament
+                        if bypass_tool >= 0 and mmu.bypass_involved(slicer_tool):
+                            attempts = 1 # The bypass has no MMU drive, so a retry can't recover its filament (and a pause waits for a person)
                         try:
                             for i in range(attempts):
                                 try:
-                                    with mmu._wrap_residual_heating(do_purge):
-                                        if mmu.gate_selected == TOOL_GATE_BYPASS and mmu.filament_pos != FILAMENT_POS_UNLOADED:
-                                            mmu._unload_bypass(form_tip=do_form_tip)
-                                            if not to_bypass:
-                                                # Its filament still fills the path to the toolhead and no MMU motor can pull it back
-                                                raise MmuError(
-                                                    "Bypass unloaded. Pull its filament out of the toolhead path, "
-                                                    "then run T%d and resume" % slicer_tool
-                                                )
-                                        elif mmu.filament_pos != FILAMENT_POS_UNLOADED:
-                                            mmu._unload_tool(form_tip=do_form_tip, prev_tool=prev_tool)
-                                        if to_bypass:
-                                            mmu._select_and_load_bypass(purge=do_purge)
-                                        else:
+                                    if bypass_tool < 0:
+                                        with mmu._wrap_residual_heating(do_purge):
+                                            if mmu.filament_pos != FILAMENT_POS_UNLOADED:
+                                                mmu._unload_tool(form_tip=do_form_tip, prev_tool=prev_tool)
                                             mmu._select_and_load_tool(tool, purge=do_purge)
+
+                                    elif mmu.is_in_print() and (mmu.bypass_involved(slicer_tool) or single_color_bypass):
+                                        # The machine does what is safe by itself, then a pause asks a person for the
+                                        # hand step. Resume finishes this change. A single-color file on a bypass that
+                                        # isn't loaded waits for the bypass, not for its tool as a gate
+                                        mmu.bypass_hand_change(
+                                            bypass_tool if single_color_bypass else slicer_tool,
+                                            do_form_tip, do_purge, prev_tool=prev_tool, temp_tool=slicer_tool,
+                                            keep_loaded=unknown_tool_file
+                                        )
+
+                                    else:
+                                        mmu.machine_tool_change(slicer_tool, do_form_tip, do_purge, prev_tool=prev_tool)
                                     break
                                 except MmuError as ee:
                                     if i == attempts - 1:

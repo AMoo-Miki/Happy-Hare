@@ -57,7 +57,9 @@ class MmuUnloadCommand(UnloadEjectMixin, BaseCommand):
         if self.check_if_not_calibrated(CALIBRATED_ESSENTIAL, check_gates=[mmu.gate_selected]): return
         mmu.fix_started_state()
 
-        if mmu.filament_pos == FILAMENT_POS_UNLOADED:
+        # With slicer_bypass_tool an unloaded bypass whose end is still at the entry sensor can be released (no cut)
+        bypass_end = mmu.bypass_tool() >= 0 and mmu.gate_selected == TOOL_GATE_BYPASS and mmu.sensor_manager.check_sensor(SENSOR_EXTRUDER_ENTRY)
+        if mmu.filament_pos == FILAMENT_POS_UNLOADED and not bypass_end:
             mmu.log_always("Filament not loaded")
             return
 

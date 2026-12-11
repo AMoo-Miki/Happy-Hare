@@ -27,6 +27,10 @@ class MmuMachineParameters(TunableParametersBase):
         return lambda self: self._mmu_machine.mmu.sensor_manager.has_sensor(sensor)
 
 
+    def _guard_has_configured_sensor(sensor):
+        return lambda self: self._mmu_machine.mmu.sensor_manager.has_configured_sensor(sensor)
+
+
     # ---- On-change hooks ----
 
     def _on_spoolman_support(self, old, new):
@@ -42,7 +46,12 @@ class MmuMachineParameters(TunableParametersBase):
             self._mmu_machine.mmu.gate_maps.auto_group_endless_spool()
 
     def _on_slicer_bypass_tool(self, old, new):
-        self._mmu_machine.mmu.register_bypass_tool_command()
+        mmu = self._mmu_machine.mmu
+        mmu.register_bypass_tool_command()
+        if new and mmu.bypass_tool() < 0:
+            mmu.log_error(mmu.bypass_tool_problem())
+        if new and not old and mmu.bypass_tool() >= 0 and mmu.gate_selected == TOOL_GATE_BYPASS:
+            mmu.mark_bypass_used() # Its filament was never confirmed
 
     def _on_macro_change(self, old, new):
         self._mmu_machine.mmu.init_macros()
@@ -149,7 +158,7 @@ class MmuMachineParameters(TunableParametersBase):
         ParamSpec('bypass_autoload',               'int',      1, section="FEATURES", guard=_guard_has_sensor(SENSOR_EXTRUDER_ENTRY), limits=dict(minval=0, maxval=1)),
         ParamSpec('bypass_runout',                 'int',      0, section="FEATURES", guard=_guard_has_sensor(SENSOR_EXTRUDER_ENTRY), limits=dict(minval=0, maxval=1)),
         ParamSpec('extruder_only_macros',          'int',      0, section="FEATURES", limits=dict(minval=0, maxval=1)),
-        ParamSpec('slicer_bypass_tool',            'int',      0, section="FEATURES", limits=dict(minval=0, maxval=1), on_change=_on_slicer_bypass_tool),
+        ParamSpec('slicer_bypass_tool',            'int',      0, section="FEATURES", guard=_guard_has_configured_sensor(SENSOR_EXTRUDER_ENTRY), limits=dict(minval=0, maxval=1), on_change=_on_slicer_bypass_tool),
 
         # Logging
         # Level 4 (developer) no longer exists, but a saved 4 is still accepted and logs as trace

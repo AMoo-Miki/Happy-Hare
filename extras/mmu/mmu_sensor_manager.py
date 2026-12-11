@@ -280,6 +280,15 @@ class MmuSensorManager:
             return False
 
 
+    def has_configured_sensor(self, sname):
+        """
+        Returns True if the sensor is configured on any unit, gate or toolhead, whether or not it is
+        currently active or enabled (it can't be seen as gone by turning it off)
+        """
+        sname = self.get_generic_endstop_name(sname)
+        return any(key == sname or key.endswith(':' + sname) for key in self.all_sensors_map)
+
+
     def get_sensor_obj(self, sname):
         return self.active_sensors_map.get(self.get_generic_endstop_name(sname))
 
@@ -659,12 +668,12 @@ class MmuSensorManager:
 
     def _bypass_runout_sensors(self):
         """
-        Sensors armed for runout while the bypass is selected (only with bypass_runout set):
-        those on the bypass filament path, which is the toolhead's own sensors. The MMU's gate
-        and hub sensors are not on that path, so an idle spool being pulled must stay a plain
-        remove event rather than pausing a bypass print
+        Sensors armed for runout while the bypass is selected (only with bypass_runout set, which
+        slicer_bypass_tool forces on): those on the bypass filament path, which is the toolhead's own
+        sensors. The MMU's gate and hub sensors are not on that path, so an idle spool being pulled
+        must stay a plain remove event rather than pausing a bypass print
         """
-        if not self.mmu.p.bypass_runout:
+        if not (self.mmu.p.bypass_runout or self.mmu.bypass_tool() >= 0):
             return set()
         return {sensor for name, sensor in self.bypass_sensors_map.items()
                 if name in (SENSOR_EXTRUDER_ENTRY, SENSOR_TOOLHEAD)}

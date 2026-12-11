@@ -101,6 +101,12 @@ class MmuSensorInsertCommand(BaseCommand):
                         msg = "extruder cannot be verified as unloaded. Try running MMU_RECOVER to fix state"
                     elif not mmu.p.bypass_autoload:
                         msg = "bypass autoload is disabled"
+                    elif mmu.bypass_tool() >= 0 and mmu.is_in_print():
+                        # A paused bypass change loads (and purges) it when the print is resumed
+                        msg = "a print is waiting for Resume to load the bypass"
+                    elif mmu.bypass_tool() >= 0 and (mmu.bypass_path_unverified or mmu.bypass_pending_tool >= 0):
+                        # The sensor alone never approves a bypass: a person's Load, Resume or MMU_BYPASS_CLEAR does
+                        msg = "the bypass is not confirmed by a person (press Load)"
                     else:
                         mmu.log_debug("Autoloading extruder")
                         with mmu.wrap_suspend_filament_monitoring():
@@ -112,6 +118,8 @@ class MmuSensorInsertCommand(BaseCommand):
                             )
                         return
 
+                    if mmu.bypass_tool() >= 0 and mmu.gate_selected == TOOL_GATE_BYPASS:
+                        mmu.set_bypass_path_unverified(True) # Filament was fed into a path a person had confirmed clear
                     mmu.log_debug("Ignoring extruder insertion because %s" % msg)
 
                 else:

@@ -216,6 +216,8 @@ class MmuStepLoadToolheadCommand(BaseCommand):
 
         extruder_only = gcmd.get_int('EXTRUDER_ONLY', 0)
         try:
+            if not extruder_only:
+                mmu.check_gate_load_allowed(retry="load again") # slicer_bypass_tool: the gears push gate filament
             with mmu.wrap_sync_gear_to_extruder():
                 mmu._load_extruder(extruder_only)
         except MmuError as ee:

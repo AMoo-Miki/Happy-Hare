@@ -14,12 +14,14 @@
 import re
 
 ERROR_DIALOG_TITLE = "Happy Hare Pause Notice"
+BYPASS_DIALOG_TITLE = "Happy Hare Bypass Notice"
 DIALOG_RESUME_HINT = "After fixing, press RESUME to continue printing (UNLOCK restores the nozzle temperature first)"
 
 # Footer buttons, left to right. UNLOCK is usually the first step (reheat, then fix) so is the right-most, primary button
 ABORT_BUTTON  = ('ABORT',  'CANCEL_PRINT', 'error')
 RESUME_BUTTON = ('RESUME', 'RESUME',       'warning')
 UNLOCK_BUTTON = ('UNLOCK', 'MMU_UNLOCK',   'primary')
+BYPASS_CLEAR_BUTTON = ('CLEAR BYPASS', 'MMU_BYPASS_CLEAR', 'warning') # slicer_bypass_tool: offered while a gate is refused for bypass filament
 
 
 def flatten(text):
@@ -113,7 +115,8 @@ class MmuErrorDialog(MmuDialog):
         self.extra_buttons = []
 
     def buttons(self):
-        return self.extra_buttons + ([ABORT_BUTTON] if self.show_abort else []) + [RESUME_BUTTON, UNLOCK_BUTTON]
+        clear = [BYPASS_CLEAR_BUTTON] if self.mmu.bypass_clear_button_active() else [] # Not kept in extra_buttons: those are reset
+        return self.extra_buttons + clear + ([ABORT_BUTTON] if self.show_abort else []) + [RESUME_BUTTON, UNLOCK_BUTTON]
 
     def show_error(self, headline, reason, hint=None, context=None, still_paused=False, unlock_first=False):
         """
