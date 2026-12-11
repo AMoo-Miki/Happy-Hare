@@ -178,6 +178,7 @@ class MmuController(MmuFilamentMovement):
         self.bypass_flush_owed = self._saved_bypass_flush_owed() # ... and the extruder may still grip a bypass end: flushed before a gate loads. Persisted
         self.bypass_slow_load_owed = self._saved_bypass_flag(VARS_MMU_BYPASS_SLOW_LOAD_OWED) # ... and the first gate load after it homes slowly to the entry sensor. Persisted
         self._bypass_clear_offered = False # The pause dialog offers MMU_BYPASS_CLEAR
+        self._bypass_dialog_shown = False # Out of a print, a dialog of its own offers it
         self._load_moved_filament = False # Set once a load sequence has the extruder move filament (a failed bypass load is then IN_EXTRUDER)
         self._unload_tip_started = False # Set by unload_sequence once it forms a tip or cuts (a bypass unload that fails after is never restored to LOADED)
         self._bypass_pending = None     # With slicer_bypass_tool: the tool change a pause waits for a person to finish (memory only)
@@ -3762,6 +3763,7 @@ class MmuController(MmuFilamentMovement):
         self._bypass_clear_offered = True
         if not self.is_in_print() and reason and self.p.show_error_dialog:
             self.error_dialog.show(BYPASS_DIALOG_TITLE, dialog_lines(reason), footer_buttons=[BYPASS_CLEAR_BUTTON])
+            self._bypass_dialog_shown = True
 
 
     def _withdraw_bypass_clear_offer(self):
@@ -3919,8 +3921,9 @@ class MmuController(MmuFilamentMovement):
         """
         to_bypass = self.slicer_tool_to_mmu_tool(slicer_tool) == TOOL_GATE_BYPASS
         if self.sensor_manager.check_sensor(SENSOR_EXTRUDER_ENTRY) is None:
-            # Checked before anything moves, so a refused change leaves the filament as it was
-            raise MmuError("The extruder entry sensor is disabled, so the bypass can't be checked. Enable it, then run T%d" % slicer_tool)
+            # Checked before anything moves, so a refused change leaves the filament as it was. Resume finishes it
+            self.set_bypass_pending(slicer_tool, form_tip, purge, temp_tool=temp_tool)
+            raise MmuError("The extruder entry sensor is disabled, so the bypass can't be checked. Enable it, then press Resume")
 
         if to_bypass:
             if self.gate_selected != TOOL_GATE_BYPASS and self.filament_pos != FILAMENT_POS_UNLOADED:
@@ -3978,8 +3981,9 @@ class MmuController(MmuFilamentMovement):
 
     def flush_bypass_tail_if_owed(self, target_temp=None, old_temp=None):
         """
-        Before any gate loads after the bypass was used: pushes any bypass end the extruder may still grip
-        (a runout tail below the entry sensor that no person can reach) out through the nozzle. Extruder
+        Before any gate loads after the bypass was used: frees the gears of any bypass end they may still
+        grip (a runout tail below the entry sensor that no person can reach) by extruding it through the
+        nozzle, at the park position. The fragment left in the hotend leaves at the next load. Extruder
         only, whichever gate is selected. The flag clears only once the flush has completed
         """
         if self.bypass_tool() < 0 or not self.bypass_flush_owed:
@@ -3989,7 +3993,7 @@ class MmuController(MmuFilamentMovement):
             self.log_warning("Warning: toolhead_entry_to_extruder is not set, so the flush assumes %.0fmm from the entry sensor to the gears" % BYPASS_ENTRY_TO_GEARS_FALLBACK)
             entry_to_gears = BYPASS_ENTRY_TO_GEARS_FALLBACK
         length = entry_to_gears + BYPASS_FLUSH_MARGIN
-        self.log_always("Flushing %.0fmm of filament to push any bypass filament left in the extruder out through the nozzle" % length)
+        self.log_always("Flushing %.0fmm of filament to free the extruder gears of any bypass filament they may still grip" % length)
 
         paused = self.is_mmu_paused()
         if target_temp is None:
@@ -4007,7 +4011,9 @@ class MmuController(MmuFilamentMovement):
         have_purge = bool(macro and self.printer.lookup_object("gcode_macro %s" % macro, None))
         try:
             if have_purge:
-                self.toolchange_purge_volume = length * math.pi * (1.75 / 2) ** 2
+                extruder = self.printer.lookup_object(self.mmu_unit().extruder_name(), None)
+                area = getattr(extruder, 'filament_area', None) or math.pi * (1.75 / 2) ** 2 # The configured filament diameter
+                self.toolchange_purge_volume = length * area
                 self._slicer_purge_volume = self._material_purge_volume = 0.
                 self.purge_standalone(extruder_only=True)
             else:
@@ -4049,6 +4055,10 @@ class MmuController(MmuFilamentMovement):
             # A failed unload left the bypass loaded: unload it as bypass_hand_change does (once), then check the sensor
             if entry is None:
                 raise MmuError("The extruder entry sensor is disabled, so the bypass can't be checked. Enable it, then press Resume")
+            bypass_temp = pending['old_temp'] or self.bypass_filament.get('temperature')
+            if bypass_temp:
+                self.psm.paused_extruder_temp = bypass_temp # The cut is at the bypass filament's own temperature, not the new one's
+                self._ensure_safe_extruder_temperature("pause", wait=True)
             with self.wrap_sync_gear_to_extruder():
                 with self.wrap_suspend_filament_monitoring():
                     self._unload_bypass(form_tip=pending['form_tip'])
@@ -4139,6 +4149,9 @@ class MmuController(MmuFilamentMovement):
             self.set_filament_pos_state(FILAMENT_POS_UNLOADED, silent=True) # The sensor was just read clear
         self.set_bypass_path_unverified(False)
         self._withdraw_bypass_clear_offer()
+        if self._bypass_dialog_shown:
+            self._bypass_dialog_shown = False
+            self.error_dialog.close() # The dialog of its own that offered this button
         self.log_always("Confirmed: all bypass filament is out of the toolhead path. A gate flushes the extruder before it loads")
 
 

@@ -2652,6 +2652,100 @@ class TestRound3OptionOffToolMap(SlicerBypassCase):
         self.assertNotIn('single_tool_file', self.status()['slicer_tool_map'])
 
 
+class TestRound3Nits(SlicerBypassCase):
+    """Round 3 nits"""
+
+    def disable_entry_sensor(self):
+        check_sensor = self.mmu.sensor_manager.check_sensor
+        self.mmu.sensor_manager.check_sensor = lambda name, *a, **k: None if name == 'extruder' else check_sensor(name, *a, **k)
+
+    def test_a_disabled_sensor_in_a_print_leaves_the_change_pending_for_resume(self):
+        self.print_on_gate(0)
+        self.disable_entry_sensor()
+        self.gcode('MMU_CHANGE_TOOL TOOL=4', settle=5.0)
+        self.assert_error('sensor is disabled')
+        self.assert_error('press Resume')
+        self.assert_paused(pending=4)
+        self.assert_gate_loaded(0)
+
+    def feed_after_clear(self, autoload):
+        self.gcode('MMU_TEST_CONFIG bypass_autoload=%d' % autoload)
+        self.mmu.select_bypass()
+        self.mmu.set_filament_pos_state(FILAMENT_POS_UNLOADED, silent=True)
+        self.set_entry_sensor(False)
+        self.gcode('MMU_BYPASS_CLEAR')
+        self.assertFalse(self.mmu.bypass_path_unverified)
+        debug = []
+        log_debug = self.mmu.log_debug
+        self.mmu.log_debug = lambda msg, *a, **k: (debug.append(msg), log_debug(msg, *a, **k))[1]
+        return debug
+
+    def test_feeding_the_bypass_with_autoload_off_marks_the_path_unverified_again(self):
+        self.feed_after_clear(autoload=0)
+        self.hh.sensor('extruder').set(True)
+        self.hh.settle(3.0)
+        self.assertTrue(self.mmu.bypass_path_unverified)
+        self.assertEqual(self.mmu.filament_pos, FILAMENT_POS_UNLOADED)
+
+    def test_feeding_the_bypass_with_autoload_refused_marks_the_path_unverified_again(self):
+        debug = self.feed_after_clear(autoload=1)
+        self.mmu.set_bypass_pending(4, FORM_TIP_SLICER, PURGE_SLICER)
+        self.hh.sensor('extruder').set(True)
+        self.hh.settle(3.0)
+        self.assertTrue(self.mmu.bypass_path_unverified)
+        self.assertTrue([m for m in debug if 'Ignoring extruder insertion' in m], debug)
+        self.assertEqual([m for m in debug if 'MMU_BYPASS_CLEAR' in m], [], 'the refusal tells a person to clear a path they just filled')
+
+    def test_the_retry_unload_heats_to_the_bypass_temperature_before_cutting(self):
+        from extras.mmu.mmu_utils import MmuError
+        self.hh.heat_extruder(245)
+        self.print_on_bypass(bypass_temp=245, gate_temp=210)
+        unload_bypass = self.mmu._unload_bypass
+        targets = []
+        def failing_first(*args, **kwargs):
+            targets.append(self.heater_target())
+            if len(targets) == 1:
+                raise MmuError('cut failed') # Leaves the bypass loaded
+            return unload_bypass(*args, **kwargs)
+        self.mmu._unload_bypass = failing_first
+        self.gcode('MMU_CHANGE_TOOL TOOL=1', settle=5.0)
+        self.assert_paused(pending=1)
+        self.assert_bypass_loaded()
+        self.resume()
+        self.assertEqual(len(targets), 2, targets)
+        self.assertEqual(targets[1], 245, 'the retry cut at %s, not the bypass filament\'s own temperature' % targets[1])
+
+    def test_confirming_the_path_closes_the_clear_bypass_dialog(self):
+        self.mmu.set_bypass_path_unverified(True)
+        self.gcode('MMU_SELECT GATE=1', settle=3.0)
+        self.gcode('MMU_LOAD', settle=5.0) # Refused: offers the dialog
+        self.assertTrue(self.mmu.error_dialog.active)
+        self.set_entry_sensor(False)
+        mark = len(self.hh.gcode.raw)
+        self.gcode('MMU_BYPASS_CLEAR')
+        self.assertTrue(any('action:prompt_end' in m for m in self.hh.gcode.raw[mark:]))
+        self.assertFalse(self.mmu.error_dialog.active)
+
+    def test_the_flush_uses_the_configured_filament_diameter(self):
+        import math
+        extruder = self.hh.printer.lookup_object(self.mmu.mmu_unit().extruder_name())
+        extruder.filament_area = math.pi * (2.85 / 2) ** 2
+        self.print_on_bypass()
+        self.gcode('MMU_CHANGE_TOOL TOOL=1', settle=5.0)
+        self.set_entry_sensor(False)
+        volumes = []
+        purge = self.mmu.purge_standalone
+        def recorded(extruder_only=False):
+            if extruder_only:
+                volumes.append(self.mmu.toolchange_purge_volume)
+            return purge(extruder_only=extruder_only)
+        self.mmu.purge_standalone = recorded
+        self.resume()
+        entry_to_gears = self.mmu.mmu_unit().toolhead_wrapper.p.toolhead_entry_to_extruder or 50.
+        self.assertEqual(len(volumes), 1)
+        self.assertAlmostEqual(volumes[0] / extruder.filament_area, entry_to_gears + 20., places=1)
+
+
 class OtherMachineChecks:
     """The option on, on other kinds of MMU than the QIDI Box: the handshake does not depend on the machine"""
 
