@@ -95,9 +95,13 @@ class MmuRecoverCommand(BaseCommand):
                 ts = mmu.sensor_manager.check_sensor(SENSOR_TOOLHEAD)
                 es = mmu.sensor_manager.check_sensor(SENSOR_EXTRUDER_ENTRY)
                 if mmu.bypass_tool() >= 0:
-                    # A sensor can't show the filament reached the nozzle: only a load or MMU_RECOVER LOADED=1 does
-                    mmu.log_always("The bypass stays UNLOADED. Load it, or run MMU_RECOVER LOADED=1 if it is loaded to the nozzle")
-                    mmu.set_filament_pos_state(FILAMENT_POS_UNLOADED, silent=True)
+                    # A sensor can't show the filament reached the nozzle: only a load or MMU_RECOVER LOADED=1 does.
+                    # A loaded bypass stays loaded only while its filament is still at the entry sensor (as recover_filament_pos does)
+                    if mmu.filament_pos == FILAMENT_POS_LOADED and es is True:
+                        mmu.log_always("The bypass stays LOADED: its filament is still at the extruder entry sensor")
+                    else:
+                        mmu.log_always("The bypass stays UNLOADED. Load it, or run MMU_RECOVER LOADED=1 if it is loaded to the nozzle")
+                        mmu.set_filament_pos_state(FILAMENT_POS_UNLOADED, silent=True)
                 elif ts or es:  # TODO use check_all_sensors() call when sensor_manager is fixed
                     mmu.set_filament_pos_state(FILAMENT_POS_LOADED, silent=True)
                 else:

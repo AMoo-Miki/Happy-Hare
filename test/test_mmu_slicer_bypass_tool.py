@@ -1020,10 +1020,10 @@ class TestRestartWithTheBypass(unittest.TestCase):
         self.assertFalse(hh.mmu.bypass_path_unverified)
         self.assertFalse(hh.mmu.bypass_flush_owed)
 
-    def test_nothing_saved_is_unverified_only_for_the_bypass_or_an_unknown_gate(self):
+    def test_nothing_saved_is_unverified_only_when_the_bypass_is_the_selection(self):
         hh = self.boot()
         mmu = hh.mmu
-        for gate, expected in ((0, False), (3, False), (TOOL_GATE_BYPASS, True), (-1, True)):
+        for gate, expected in ((0, False), (3, False), (TOOL_GATE_BYPASS, True), (-1, False)):
             mmu.gate_selected = gate
             self.assertEqual(mmu._bypass_flag_default(), expected, gate)
 
@@ -2050,6 +2050,110 @@ class TestRound2Safety(SlicerBypassCase):
         self.hh.sensor('extruder').set(True)
         self.hh.settle(5.0)
         self.assertEqual(self.mmu.filament_pos, FILAMENT_POS_LOADED)
+
+
+class TestRound2Correctness(SlicerBypassCase):
+    """Review round 2, correctness items 8 to 13"""
+
+    # ---- 8: a plain MMU_RECOVER keeps a loaded bypass loaded
+
+    def test_a_plain_recover_keeps_a_loaded_bypass_loaded_while_its_filament_is_at_the_sensor(self):
+        self.load_bypass()
+        self.gcode('MMU_RECOVER', settle=1.0)
+        self.assertEqual(self.mmu.filament_pos, FILAMENT_POS_LOADED)
+
+    def test_a_plain_recover_unloads_a_loaded_bypass_whose_filament_left(self):
+        self.load_bypass()
+        self.set_entry_sensor(False)
+        self.gcode('MMU_RECOVER', settle=1.0)
+        self.assertEqual(self.mmu.filament_pos, FILAMENT_POS_UNLOADED)
+
+    # ---- 9: an owed flush alone does not pause a gate change
+
+    def test_a_flush_owed_with_the_path_confirmed_flushes_in_the_change_without_a_pause(self):
+        self.print_on_bypass()
+        self.gcode('PAUSE', settle=2.0) # A person's Klipper pause: unload, pull out, confirm and select a gate
+        self.mmu.set_filament_pos_state(FILAMENT_POS_UNLOADED, silent=True)
+        self.set_entry_sensor(False)
+        self.gcode('MMU_BYPASS_CLEAR')
+        self.gcode('MMU_SELECT GATE=2', settle=3.0)
+        self.resume()
+        self.assertEqual(self.hh.errors, [])
+        self.assertTrue(self.mmu.bypass_flush_owed)
+        self.assertFalse(self.mmu.bypass_path_unverified)
+        flushes = []
+        purge = self.mmu.purge_standalone
+        def recorded(extruder_only=False):
+            flushes.append(extruder_only)
+            return purge(extruder_only=extruder_only)
+        self.mmu.purge_standalone = recorded
+        self.hh.gcode.errors.clear()
+        self.gcode('MMU_CHANGE_TOOL TOOL=1', settle=6.0)
+        self.assertEqual(self.hh.errors, [])
+        self.assert_running()
+        self.assert_gate_loaded(1)
+        self.assertIn(True, flushes, 'the extruder was not flushed')
+        self.assertFalse(self.mmu.bypass_flush_owed)
+
+    def test_the_bypass_is_involved_for_the_unverified_path_but_not_for_a_flush_alone(self):
+        self.print_on_gate(0)
+        self.mmu.set_bypass_flush_owed(True)
+        self.mmu.set_bypass_path_unverified(False)
+        self.assertFalse(self.mmu.bypass_involved(1))
+        self.mmu.set_bypass_path_unverified(True)
+        self.assertTrue(self.mmu.bypass_involved(1))
+
+    # ---- 11: MMU_START_SETUP checks the filament count only when per-tool lists were passed
+
+    def start_setup_errors(self, script):
+        try:
+            self.gcode(script, settle=3.0)
+        except Exception as e:
+            return self.hh.errors + [str(e)] # Raised by the macro rather than logged
+        return self.hh.errors
+
+    def test_a_file_using_the_bypass_tool_with_no_per_tool_lists_is_not_refused(self):
+        errors = self.start_setup_errors('MMU_START_SETUP INITIAL_TOOL=0 REFERENCED_TOOLS=0,4')
+        self.assertEqual(errors, [])
+
+    def test_the_count_is_taken_from_a_per_tool_list_that_was_passed(self):
+        errors = self.start_setup_errors('MMU_START_SETUP INITIAL_TOOL=0 REFERENCED_TOOLS=0,4 TOOL_TEMPS=220,220,220,220,240,240')
+        self.assertTrue(any('This file has 6 filaments' in e for e in errors), errors)
+
+    # ---- 12: a change that involves the bypass is not retried
+
+    def test_a_change_that_involves_the_bypass_is_not_retried(self):
+        self.gcode('MMU_TEST_CONFIG retry_tool_change_on_error=1')
+        self.print_on_gate(0)
+        self.mmu.set_bypass_path_unverified(True) # The bypass is involved: bypass_involved() is True for the gate change too
+        hand_changes = self.count_calls('bypass_hand_change')
+        mark = len(self.hh.console)
+        self.gcode('MMU_CHANGE_TOOL TOOL=1', settle=5.0)
+        self.assert_paused(pending=1)
+        self.assertEqual(len(hand_changes), 1, 'the change was retried')
+        self.assertFalse([l for l in self.hh.console[mark:] if 'Retrying' in l])
+
+    # ---- 13: an idle timeout in a pause keeps the pending change
+
+    def test_an_idle_timeout_in_a_pause_keeps_the_pending_change(self):
+        self.print_on_gate(0)
+        self.gcode('MMU_CHANGE_TOOL TOOL=4', settle=5.0)
+        self.assert_paused(pending=4)
+        self.hh.printer.send_event('idle_timeout:idle', self.hh.reactor.monotonic())
+        self.hh.settle(3.0)
+        self.assert_paused(pending=4)
+        self.set_entry_sensor(True)
+        self.resume()
+        self.assertEqual(self.hh.errors, [])
+        self.assert_bypass_loaded()
+
+    def test_an_idle_timeout_in_an_unlocked_pause_keeps_the_pending_change(self):
+        self.print_on_gate(0)
+        self.gcode('MMU_CHANGE_TOOL TOOL=4', settle=5.0)
+        self.gcode('MMU_UNLOCK', settle=3.0)
+        self.hh.printer.send_event('idle_timeout:idle', self.hh.reactor.monotonic())
+        self.hh.settle(3.0)
+        self.assert_paused(pending=4)
 
 
 class TestOptionOffOnOtherMachines(unittest.TestCase):

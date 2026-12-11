@@ -3617,10 +3617,10 @@ class MmuController(MmuFilamentMovement):
 
     def _bypass_flag_default(self):
         """
-        Value of a bypass flag nobody has ever saved: set only if the bypass is selected or no gate is,
-        so a plain gate user who turns the option on is not asked to confirm anything
+        Value of a bypass flag nobody has ever saved: set only if the bypass is the persisted selection, so a
+        plain gate user (or a first boot with no gate selected yet) who turns the option on is not asked to confirm anything
         """
-        return self.bypass_tool() >= 0 and self.gate_selected in (TOOL_GATE_UNKNOWN, TOOL_GATE_BYPASS)
+        return self.bypass_tool() >= 0 and self.gate_selected == TOOL_GATE_BYPASS
 
 
     def _saved_bypass_flag(self, name):
@@ -3815,14 +3815,13 @@ class MmuController(MmuFilamentMovement):
     def bypass_involved(self, slicer_tool):
         """
         True when a change to this slicer tool starts or ends with the bypass, or when bypass filament
-        may still be in the path (unverified) or in the extruder (a flush is owed): a gate change then
-        waits for a person too, before anything is unloaded
+        may still be in the path (unverified): a gate change then waits for a person too, before anything
+        is unloaded. A flush owed alone needs no person: the gate change flushes it (see guard_load_sequence)
         """
         return self.bypass_tool() >= 0 and (
             self.slicer_tool_to_mmu_tool(slicer_tool) == TOOL_GATE_BYPASS
             or self.gate_selected == TOOL_GATE_BYPASS
             or self.bypass_path_unverified
-            or self.bypass_flush_owed
         )
 
 

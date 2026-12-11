@@ -264,8 +264,8 @@ class MmuChangeToolCommand(BaseCommand):
 
                         # Load attempts
                         attempts = 2 if mmu.p.retry_tool_change_on_error and (mmu.is_printing() or standalone) else 1 # TODO Replace with inattention timer
-                        if bypass_tool >= 0 and (to_bypass or mmu.gate_selected == TOOL_GATE_BYPASS):
-                            attempts = 1 # The bypass has no MMU drive, so a retry can't recover its filament
+                        if bypass_tool >= 0 and mmu.bypass_involved(slicer_tool):
+                            attempts = 1 # The bypass has no MMU drive, so a retry can't recover its filament (and a pause waits for a person)
                         try:
                             for i in range(attempts):
                                 try:
