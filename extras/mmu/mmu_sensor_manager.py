@@ -280,6 +280,15 @@ class MmuSensorManager:
             return False
 
 
+    def has_configured_sensor(self, sname):
+        """
+        Returns True if the sensor is configured on any unit, gate or toolhead, whether or not it is
+        currently active or enabled (it can't be seen as gone by turning it off)
+        """
+        sname = self.get_generic_endstop_name(sname)
+        return any(key == sname or key.endswith(':' + sname) for key in self.all_sensors_map)
+
+
     def get_sensor_obj(self, sname):
         return self.active_sensors_map.get(self.get_generic_endstop_name(sname))
 

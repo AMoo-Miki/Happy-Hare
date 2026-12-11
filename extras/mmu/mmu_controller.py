@@ -137,6 +137,7 @@ class MmuController(MmuFilamentMovement):
 
 
         # Initialize state and statistics variables
+        self._bypass_tool = -1          # Worked out by refresh_bypass_tool() at ready and whenever slicer_bypass_tool changes. Not reset by reinit()
         self.reinit()
         self._reset_statistics()
         self.counters = {}
@@ -252,6 +253,7 @@ class MmuController(MmuFilamentMovement):
 
     def handle_ready(self):
         self.telemetry_api.start(self.p.default_telemetry_mode)
+        self.refresh_bypass_tool() # Before the persisted state: its bypass flags depend on it
 
         # Pull retraction length from macro config
         sequence_vars_macro = self.printer.lookup_object("gcode_macro _MMU_SEQUENCE_VARS", None)
@@ -3553,12 +3555,21 @@ class MmuController(MmuFilamentMovement):
         The slicer tool that selects the bypass when slicer_bypass_tool is set: the one past the
         last gate, so the slicer's next filament after the gates is the bypass. Otherwise -1
         """
-        if not self.p.slicer_bypass_tool:
-            return -1
-        sensors = getattr(getattr(self, 'sensor_manager', None), 'all_sensors_map', None)
-        if sensors is not None and not any(k == SENSOR_EXTRUDER_ENTRY or k.endswith(':' + SENSOR_EXTRUDER_ENTRY) for k in sensors):
-            return -1 # The bypass can't be checked without the extruder entry sensor: not a slicer tool
-        return self.num_gates
+        return self._bypass_tool
+
+
+    def refresh_bypass_tool(self):
+        """
+        Works out bypass_tool(). Done at ready and whenever slicer_bypass_tool changes, not on every read.
+        The bypass can't be checked without the extruder entry sensor, so then it is not a slicer tool
+        (the same test as the slicer_bypass_tool parameter's guard)
+        """
+        sensor_manager = getattr(self, 'sensor_manager', None)
+        if self.p.slicer_bypass_tool and sensor_manager is not None and sensor_manager.has_configured_sensor(SENSOR_EXTRUDER_ENTRY):
+            self._bypass_tool = self.num_gates
+        else:
+            self._bypass_tool = -1
+        return self._bypass_tool
 
 
     def register_bypass_tool_command(self):
@@ -3566,7 +3577,7 @@ class MmuController(MmuFilamentMovement):
         Registers T<bypass_tool>, the slicer's command for the bypass. The installer only creates
         Tx macros for gates, and a config that defines the command itself keeps its own
         """
-        tool = self.bypass_tool()
+        tool = self.refresh_bypass_tool()
         registered = getattr(self, '_registered_bypass_tool_cmd', None)
         if registered is not None and registered != "T%d" % tool:
             # Option turned off or the gate count changed: drop the command this registered

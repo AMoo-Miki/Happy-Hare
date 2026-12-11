@@ -102,6 +102,8 @@ class MmuHelpCommand(BaseCommand):
 
         # Build combined list of registered + non-registered commands
         combined = list(BaseCommand._registered_commands) + list(self.non_registered_commands())
+        if mmu.bypass_tool() < 0:
+            combined = [c for c in combined if c["name"].upper() != "MMU_BYPASS_CLEAR"] # Meaningless without slicer_bypass_tool
 
         # Group commands by category
         commands_by_category = defaultdict(list)

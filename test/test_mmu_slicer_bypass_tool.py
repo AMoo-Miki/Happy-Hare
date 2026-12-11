@@ -222,8 +222,33 @@ class TestDefaultIsUnchanged(SlicerBypassCase):
         self.assertEqual(self.hh.errors, [])
         self.assertTrue(any('Moved 20.00mm' in line for line in self.hh.console[mark:]), 'the gear did not move')
 
+    def help_text(self):
+        mark = len(self.hh.console)
+        self.gcode('MMU_HELP')
+        return '\n'.join(self.hh.console[mark:])
+
+    def test_mmu_bypass_clear_is_not_in_the_help_while_the_option_is_off(self):
+        self.assertNotIn('MMU_BYPASS_CLEAR', self.help_text())
+
+    def test_recovering_with_the_bypass_selected_never_indexes_the_gate_status_with_it(self):
+        # The bypass is gate -2: it reads another gate's status, and fails outright on an MMU with a single gate
+        class NoNegativeIndex(list):
+            def __getitem__(self, index):
+                if isinstance(index, int) and index < 0:
+                    raise IndexError('gate_status[%d]' % index)
+                return super().__getitem__(index)
+        self.mmu.select_bypass()
+        self.mmu.gate_maps.gate_status = NoNegativeIndex(self.mmu.gate_maps.gate_status)
+        self.mmu.sensor_manager.check_any_sensors_in_path = lambda *a, **k: True # Filament is detected
+        self.mmu.recover_filament_pos(can_heat=False, silent=True)
+
 
 class TestBypassTool(SlicerBypassCase):
+
+    def test_mmu_bypass_clear_is_in_the_help_while_the_option_is_on(self):
+        mark = len(self.hh.console)
+        self.gcode('MMU_HELP')
+        self.assertIn('MMU_BYPASS_CLEAR', '\n'.join(self.hh.console[mark:]))
 
     def test_status_reports_the_tool_after_the_last_gate(self):
         self.assertEqual(self.status()['bypass_tool'], 4)
@@ -1278,8 +1303,12 @@ class TestFlushBeforeAGate(SlicerBypassCase):
         self.mmu.load_sequence = recorded_load
         return events
 
+    def toolhead_xy(self):
+        return list(self.hh.printer.lookup_object('toolhead').get_position()[:2])
+
     def to_gate_after_the_bypass(self, **temps):
         self.print_on_bypass(**temps)
+        self.printing_at = self.toolhead_xy()
         self.gcode('MMU_CHANGE_TOOL TOOL=1', settle=5.0)
         self.assert_paused(pending=1)
         self.set_entry_sensor(False)
@@ -1310,18 +1339,24 @@ class TestFlushBeforeAGate(SlicerBypassCase):
 
     def test_without_a_purge_routine_the_flush_extrudes_at_the_park_position(self):
         self.mmu.p.purge_macro = ''
+        self.gcode('SET_GCODE_VARIABLE MACRO=_MMU_SEQUENCE_VARS VARIABLE=park_pause VALUE="[50, 60, 0, 0, 0]"')
+        for macro in ('_MMU_SAVE_POSITION', '_MMU_PARK'):
+            self.hh.printer.harness_macro_effects[macro] = lambda macro, gcmd: macro.run_body(gcmd) # The park really moves the toolhead
         self.to_gate_after_the_bypass()
+        parked = self.toolhead_xy()
+        self.assertEqual(parked, [50., 60.], 'the pause did not park the toolhead: the test is vacuous')
+        self.assertNotEqual(parked, self.printing_at)
         moves = []
         move_filament = self.mmu.move_filament
         def recorded(trace, dist, *args, **kwargs):
             if 'Flushing' in trace:
-                moves.append((dist, kwargs.get('motor'), self.mmu.gate_selected))
+                moves.append((dist, kwargs.get('motor'), self.mmu.gate_selected, self.toolhead_xy()))
             return move_filament(trace, dist, *args, **kwargs)
         self.mmu.move_filament = recorded
         self.resume()
         self.assertEqual(self.hh.errors, [])
         entry_to_gears = self.mmu.mmu_unit().toolhead_wrapper.p.toolhead_entry_to_extruder or 50.
-        self.assertEqual(moves, [(entry_to_gears + 20., 'extruder', TOOL_GATE_BYPASS)])
+        self.assertEqual(moves, [(entry_to_gears + 20., 'extruder', TOOL_GATE_BYPASS, parked)], 'the flush must extrude at the park position')
         self.assert_gate_loaded(1)
 
     def test_no_flush_when_the_change_is_to_the_bypass(self):
@@ -1540,6 +1575,19 @@ class TestRound1Handshake(SlicerBypassCase):
         self.assertEqual(self.hh.errors, [])
         self.assert_gate_loaded(0)
         self.assert_running()
+
+    def test_the_start_check_does_not_check_gates_while_a_loaded_bypass_would_refuse_it(self):
+        self.load_bypass()
+        self.gcode('SET_GCODE_VARIABLE MACRO=_MMU_SOFTWARE_VARS VARIABLE=check_gates VALUE=True')
+        self.gcode(
+            'MMU_START_SETUP INITIAL_TOOL=0 REFERENCED_TOOLS=0,1 '
+            'TOOL_COLORS=ffffff,000000,000000,000000,ff0000 TOOL_TEMPS=220,220,220,220,240 '
+            'TOOL_MATERIALS=PLA,PLA,PLA,PLA,PETG FILAMENT_NAMES=a,b,c,d,e', settle=2.0)
+        mark = len(self.hh.console)
+        self.gcode('MMU_START_CHECK', settle=3.0)
+        self.assertEqual(self.hh.errors, [])
+        self.assertFalse([l for l in self.hh.console[mark:] if 'Operation not possible' in l])
+        self.assert_bypass_loaded()
 
     def test_a_gate_check_in_a_print_reselects_the_bypass(self):
         self.mmu.select_bypass()
@@ -1812,6 +1860,7 @@ class TestRound1Handshake(SlicerBypassCase):
         try:
             for name in [k for k in sensors if k.endswith('extruder')]:
                 del sensors[name]
+            self.mmu.refresh_bypass_tool() # Computed at ready and when the option changes, not on every read
             self.assertEqual(self.mmu.bypass_tool(), -1)
             start = len(self.hh.console)
             n = len(self.hh.errors)
@@ -1819,6 +1868,46 @@ class TestRound1Handshake(SlicerBypassCase):
             self.assertTrue(any('extruder entry sensor' in e for e in self.hh.errors[n:]), self.hh.errors)
         finally:
             sensors.update(saved)
+            self.mmu.refresh_bypass_tool()
+
+    def test_the_bypass_tool_is_not_worked_out_again_on_every_read(self):
+        scans = []
+        class Counting(dict):
+            def __iter__(self):
+                scans.append(1)
+                return super().__iter__()
+        sensor_manager = self.mmu.sensor_manager
+        sensor_manager.all_sensors_map = Counting(sensor_manager.all_sensors_map)
+        for _ in range(3):
+            self.assertEqual(self.mmu.bypass_tool(), 4)
+        self.assertEqual(self.mmu.get_status(0)['bypass_tool'], 4)
+        self.assertEqual(scans, [])
+
+    def test_the_option_and_bypass_tool_agree_on_whether_the_entry_sensor_exists(self):
+        spec = self.mmu.p._spec_by_name['slicer_bypass_tool']
+        self.assertTrue(self.mmu.p._is_available(spec))
+        self.assertEqual(self.mmu.bypass_tool(), 4)
+        sensors = self.mmu.sensor_manager.all_sensors_map
+        saved = dict(sensors)
+        try:
+            for name in [k for k in sensors if k.endswith('extruder')]:
+                del sensors[name]
+            self.mmu.refresh_bypass_tool()
+            self.assertEqual(self.mmu.bypass_tool(), -1)
+            self.assertFalse(self.mmu.p._is_available(spec))
+        finally:
+            sensors.update(saved)
+            self.mmu.refresh_bypass_tool()
+        self.assertEqual(self.mmu.bypass_tool(), 4)
+        self.assertTrue(self.mmu.p._is_available(spec))
+
+    def test_a_disabled_entry_sensor_leaves_the_option_available_and_the_bypass_a_tool(self):
+        # Disabled is not absent: the handshake refuses with "sensor is disabled" rather than going quiet
+        spec = self.mmu.p._spec_by_name['slicer_bypass_tool']
+        sensor = [s for k, s in self.mmu.sensor_manager.all_sensors_map.items() if k.endswith('extruder')][0]
+        sensor.runout_helper.sensor_enabled = False
+        self.assertTrue(self.mmu.p._is_available(spec))
+        self.assertEqual(self.mmu.bypass_tool(), 4)
 
 
 class TestRound2Safety(SlicerBypassCase):
@@ -2154,6 +2243,119 @@ class TestRound2Correctness(SlicerBypassCase):
         self.hh.printer.send_event('idle_timeout:idle', self.hh.reactor.monotonic())
         self.hh.settle(3.0)
         self.assert_paused(pending=4)
+
+
+class OtherMachineChecks:
+    """The option on, on other kinds of MMU than the QIDI Box: the handshake does not depend on the machine"""
+
+    PROFILE = None
+    NUM_GATES = None
+
+    def setUp(self):
+        self.hh = session(self.PROFILE)
+        self.addCleanup(self.hh.close)
+        self.hh.boot(calibrate=True)
+        self.assertEqual(self.hh.errors, [], 'bootup was not clean')
+        self.mmu = self.hh.mmu
+        self.assertEqual(self.mmu.p.slicer_bypass_tool, 1, 'the profile did not turn the option on: the test is vacuous')
+        self.assertEqual(self.mmu.num_gates, self.NUM_GATES)
+        self.hh.run_gcode('MMU_TEST_CONFIG bypass_autoload=0')
+        self.hh.heat_extruder(220)
+        for gate in range(2):
+            self.hh.place_filament(gate)
+            self.gcode('MMU_PRELOAD GATE=%d' % gate)
+        self.assertEqual(self.hh.errors, [], 'preload was not clean')
+
+    def gcode(self, script, settle=3.0):
+        self.hh.run_gcode(script)
+        self.hh.settle(settle)
+
+    def set_entry_sensor(self, value):
+        with self.hh.quiet_sensors():
+            self.hh.sensor('extruder').set(value)
+
+    def start_print_on_gate_0(self):
+        self.gcode('MMU_CHANGE_TOOL TOOL=0', settle=6.0)
+        self.assertEqual((self.mmu.gate_selected, self.mmu.filament_pos), (0, FILAMENT_POS_LOADED), self.hh.errors)
+        self.hh.printer.lookup_object('print_stats').set_state('printing')
+        self.gcode('MMU_PRINT_START', settle=1.0)
+        self.hh.gcode.errors.clear()
+
+    def test_the_bypass_is_the_tool_after_the_last_gate(self):
+        self.assertEqual(self.mmu.bypass_tool(), self.NUM_GATES)
+        self.assertEqual(self.mmu.get_status(0)['bypass_tool'], self.NUM_GATES)
+        self.assertIn('T%d' % self.NUM_GATES, self.hh.gcode.ready_gcode_handlers)
+
+    def test_a_change_to_the_bypass_unloads_the_gate_then_waits_for_a_person(self):
+        self.start_print_on_gate_0()
+        self.gcode('T%d' % self.NUM_GATES, settle=6.0)
+        self.assertTrue(self.mmu.is_mmu_paused(), self.hh.errors)
+        self.assertEqual(self.mmu.bypass_pending_tool, self.NUM_GATES)
+        self.assertEqual(self.mmu.gate_selected, TOOL_GATE_BYPASS)
+        self.assertEqual(self.mmu.filament_pos, FILAMENT_POS_UNLOADED)
+        self.assertIn('Feed the bypass filament', '\n'.join(self.hh.errors))
+        self.resume_and_expect_pause_still_waiting()
+
+    def resume_and_expect_pause_still_waiting(self):
+        self.hh.gcode.errors.clear()
+        self.gcode('RESUME', settle=3.0) # Nothing fed: the sensor vetoes
+        self.assertIn('Feed the bypass filament', '\n'.join(self.hh.errors))
+        self.assertTrue(self.mmu.is_mmu_paused())
+        self.assertEqual(self.mmu.bypass_pending_tool, self.NUM_GATES)
+
+    def test_a_change_from_the_bypass_to_a_gate_waits_for_the_path_and_resume_finishes_it(self):
+        self.start_print_on_gate_0()
+        self.gcode('MMU_UNLOAD', settle=6.0)
+        self.mmu.select_bypass() # Selected and empty (a loaded bypass has no filament in the simulator's model)
+        self.mmu.set_filament_pos_state(FILAMENT_POS_UNLOADED, silent=True)
+        self.set_entry_sensor(True)
+        self.hh.gcode.errors.clear()
+        self.gcode('MMU_CHANGE_TOOL TOOL=1', settle=6.0)
+        self.assertTrue(self.mmu.is_mmu_paused(), self.hh.errors)
+        self.assertEqual(self.mmu.bypass_pending_tool, 1)
+        self.assertIn('Pull out any bypass filament', '\n'.join(self.hh.errors))
+        self.set_entry_sensor(False)
+        self.hh.gcode.errors.clear()
+        self.gcode('RESUME', settle=8.0)
+        self.assertEqual(self.hh.errors, [])
+        self.assertEqual((self.mmu.gate_selected, self.mmu.filament_pos), (1, FILAMENT_POS_LOADED))
+        self.assertFalse(self.mmu.is_mmu_paused())
+        self.assertEqual(self.mmu.bypass_pending_tool, -1)
+
+
+class TestErcfWithTheOption(OtherMachineChecks, unittest.TestCase):
+    """A type A MMU (ERCF: a selector, an encoder, a toolhead sensor)"""
+
+    PROFILE = profiles.ERCF_MMU_CUTTER.derive('ercf_slicer_bypass', syms={
+        'PARAM_HAS_BYPASS': True, 'PARAM_SLICER_BYPASS_TOOL': 1, 'PARAM_BYPASS_RUNOUT': 1})
+    NUM_GATES = 8
+
+
+class TestEncoderMachineWithTheOption(OtherMachineChecks, unittest.TestCase):
+    """A BoxTurtle with an encoder, and the bypass loads and unloads through a whole round trip"""
+
+    PROFILE = profiles.ENCODER.derive('encoder_slicer_bypass', syms={
+        'PARAM_HAS_BYPASS': True, 'PARAM_SLICER_BYPASS_TOOL': 1, 'PARAM_BYPASS_RUNOUT': 1,
+        'MMU_HAS_SENSOR_EXTRUDER': True, 'PIN_EXTRUDER_SENSOR': 'PG14'})
+    NUM_GATES = 4
+
+    def test_a_round_trip_through_the_bypass_with_resume_finishing_each_step(self):
+        self.start_print_on_gate_0()
+        self.gcode('T4', settle=6.0)
+        self.assertEqual(self.mmu.bypass_pending_tool, 4)
+        self.set_entry_sensor(True)
+        self.hh.gcode.errors.clear()
+        self.gcode('RESUME', settle=6.0)
+        self.assertEqual(self.hh.errors, [])
+        self.assertEqual((self.mmu.gate_selected, self.mmu.filament_pos), (TOOL_GATE_BYPASS, FILAMENT_POS_LOADED))
+        self.gcode('MMU_CHANGE_TOOL TOOL=1', settle=6.0)
+        self.assertEqual(self.mmu.bypass_pending_tool, 1)
+        self.set_entry_sensor(False)
+        self.hh.gcode.errors.clear()
+        self.gcode('RESUME', settle=8.0)
+        self.assertEqual(self.hh.errors, [])
+        self.assertEqual((self.mmu.gate_selected, self.mmu.filament_pos), (1, FILAMENT_POS_LOADED))
+        self.assertFalse(self.mmu.is_mmu_paused())
 
 
 class TestOptionOffOnOtherMachines(unittest.TestCase):
