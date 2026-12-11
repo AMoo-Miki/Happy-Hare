@@ -176,6 +176,7 @@ class MmuCalibrateEncoderCommand(CalibrationMixin, BaseCommand):
 
         try:
             mmu.calibrating = True
+            mmu.check_gate_load_allowed(retry="calibrate again") # slicer_bypass_tool: before the advance down the shared path
 
             with mmu.wrap_sync_gear_to_extruder():
                 with mmu.require_encoder():

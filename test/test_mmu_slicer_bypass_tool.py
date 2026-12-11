@@ -1250,6 +1250,7 @@ class TestGateLoadsAreGuarded(SlicerBypassCase):
         self.assertNotIn('MMU_BYPASS_CLEAR', self.error_text())
 
     def test_a_gate_with_a_loose_end_at_the_entry_sensor_is_still_refused(self):
+        self.mmu.set_bypass_flush_owed(True) # The bypass was involved since the path was last confirmed clear
         self.gcode('MMU_SELECT GATE=2', settle=3.0)
         self.set_entry_sensor(True) # Something already fills the shared path
         self.gcode('MMU_LOAD', settle=5.0)
@@ -1257,19 +1258,13 @@ class TestGateLoadsAreGuarded(SlicerBypassCase):
         self.assertNotEqual(self.mmu.filament_pos, FILAMENT_POS_LOADED)
 
     def test_a_disabled_entry_sensor_refuses_a_gate_load(self):
+        self.mmu.set_bypass_flush_owed(True) # The bypass was involved since the path was last confirmed clear
         self.gcode('MMU_SELECT GATE=2', settle=3.0)
         check_sensor = self.mmu.sensor_manager.check_sensor
         self.mmu.sensor_manager.check_sensor = lambda name, *a, **k: None if name == 'extruder' else check_sensor(name, *a, **k)
         self.gcode('MMU_LOAD', settle=5.0)
         self.assert_error('sensor is disabled')
         self.assertNotEqual(self.mmu.filament_pos, FILAMENT_POS_LOADED)
-
-    def test_homing_and_parking_moves_inside_the_box_are_not_guarded(self):
-        self.mmu.set_bypass_path_unverified(True)
-        self.hh.place_filament(1, position=TIP_AT_GATE)
-        self.gcode('MMU_PRELOAD GATE=1', settle=3.0)
-        self.gcode('MMU_CHECK_GATE GATE=1', settle=3.0)
-        self.assertEqual(self.hh.errors, [])
 
     def test_check_gate_over_the_full_bowden_is_refused_while_unverified(self):
         from extras.mmu.mmu_utils import MmuError
@@ -1481,6 +1476,7 @@ class TestPrintStartChecks(SlicerBypassCase):
     def test_start_check_checks_gates_when_an_empty_bypass_is_selected(self):
         self.mmu.select_bypass()
         self.mmu.set_filament_pos_state(FILAMENT_POS_UNLOADED, silent=True)
+        self.mmu.set_bypass_path_unverified(False) # Confirmed clear: the gate check may move gate filament
         self.gcode(
             'MMU_START_SETUP INITIAL_TOOL=0 REFERENCED_TOOLS=0,1 '
             'TOOL_COLORS=ffffff,000000,000000,000000 TOOL_TEMPS=220,220,220,220 '
@@ -1489,6 +1485,7 @@ class TestPrintStartChecks(SlicerBypassCase):
         self.gcode('MMU_START_CHECK', settle=5.0)
         self.assertTrue(any(c.startswith('MMU_CHECK_GATE') for c in self.hh.gcode.executed[n:]),
                         self.hh.gcode.executed[n:])
+        self.assertEqual(self.hh.errors, [])
 
     def test_the_initial_gate_tool_after_the_bypass_pauses_for_the_person(self):
         self.load_bypass()
@@ -1595,6 +1592,7 @@ class TestRound1Handshake(SlicerBypassCase):
     def test_a_gate_check_in_a_print_reselects_the_bypass(self):
         self.mmu.select_bypass()
         self.mmu.set_filament_pos_state(FILAMENT_POS_UNLOADED, silent=True)
+        self.mmu.set_bypass_path_unverified(False) # A gate check is refused while the path is unconfirmed
         self.start_print()
         self.gcode('MMU_CHECK_GATE TOOLS=0,1', settle=8.0)
         self.assertEqual(self.mmu.gate_selected, TOOL_GATE_BYPASS)
@@ -2387,6 +2385,180 @@ class TestRound3PathSafety(SlicerBypassCase):
         self.gcode('MMU_CHANGE_TOOL TOOL=4', settle=6.0)
         self.assert_error('Bypass is empty')
         self.assertEqual(self.mmu.filament_pos, FILAMENT_POS_UNLOADED)
+
+
+class TestRound3Guards(SlicerBypassCase):
+    """Round 3: every gate move that heads for the shared path is guarded, and the veto only follows the bypass"""
+
+    def refused(self, cmd):
+        """Runs a command that must be refused for the unconfirmed path, and moves nothing"""
+        history = len(self.hh.filament().history)
+        console = len(self.hh.console)
+        self.hh.gcode.errors.clear()
+        err = None
+        try:
+            self.hh.run_gcode(cmd)
+        except Exception as e:
+            err = str(e)
+        self.hh.settle(2.0)
+        said = self.error_text() + '\n'.join(self.hh.console[console:]) + (err or '') # A gate check reports it as a warning
+        self.assertIn('MMU_BYPASS_CLEAR', said, '%s was not refused' % cmd)
+        self.assertEqual(self.hh.filament().history[history:], [], '%s moved filament' % cmd)
+
+    def unverified_on_gate(self, gate=1):
+        self.mmu.set_bypass_path_unverified(True)
+        self.gcode('MMU_SELECT GATE=%d' % gate, settle=3.0)
+
+    def test_load_gate_is_refused_while_unverified(self):
+        from extras.mmu.mmu_utils import MmuError
+        self.unverified_on_gate()
+        with self.assertRaises(MmuError):
+            self.mmu._load_gate()
+
+    def test_preload_is_refused_while_unverified(self):
+        self.mmu.set_bypass_path_unverified(True)
+        self.hh.place_filament(1, position=TIP_AT_GATE)
+        self.refused('MMU_PRELOAD GATE=1')
+
+    def test_check_gate_is_refused_while_unverified(self):
+        self.mmu.set_bypass_path_unverified(True)
+        self.refused('MMU_CHECK_GATE GATE=1')
+
+    def test_the_load_gate_step_is_refused_while_unverified(self):
+        self.unverified_on_gate()
+        self.refused('_MMU_STEP_LOAD_GATE')
+
+    def test_the_load_toolhead_step_is_refused_while_unverified(self):
+        self.unverified_on_gate()
+        self.refused('_MMU_STEP_LOAD_TOOLHEAD')
+
+    def test_calibrate_encoder_is_refused_before_its_advance(self):
+        self.unverified_on_gate()
+        self.refused('MMU_CALIBRATE_ENCODER')
+
+    def test_the_gate_commands_work_once_the_path_is_confirmed(self):
+        self.mmu.set_bypass_path_unverified(True)
+        self.gcode('MMU_BYPASS_CLEAR')
+        self.hh.place_filament(1, position=TIP_AT_GATE)
+        self.gcode('MMU_PRELOAD GATE=1', settle=3.0)
+        self.gcode('MMU_CHECK_GATE GATE=1', settle=3.0)
+        self.assertEqual(self.hh.errors, [])
+
+    def logged_startup_problem(self, text):
+        start, errors = len(self.hh.console), len(self.hh.errors)
+        self.mmu.log_bypass_startup_warnings()
+        self.assertTrue(any(text in line for line in self.hh.console[start:] + self.hh.errors[errors:]))
+
+    def test_the_option_is_refused_when_gates_home_to_the_entry_sensor(self):
+        self.assertEqual(self.mmu.bypass_tool(), 4)
+        self.mmu.mmu_unit().p.gate_homing_endstop = 'extruder'
+        self.assertEqual(self.mmu.refresh_bypass_tool(), -1)
+        self.logged_startup_problem('gate_homing_endstop')
+
+    def test_the_option_is_refused_without_a_bowden_move(self):
+        self.mmu.mmu_unit().require_bowden_move = False
+        self.assertEqual(self.mmu.refresh_bypass_tool(), -1)
+        self.logged_startup_problem('require_bowden_move')
+
+    def test_turning_the_option_on_at_runtime_is_refused_with_an_error(self):
+        self.gcode('MMU_TEST_CONFIG slicer_bypass_tool=0')
+        self.assertEqual(self.mmu.bypass_tool(), -1)
+        self.mmu.mmu_unit().require_bowden_move = False
+        self.hh.gcode.errors.clear()
+        self.gcode('MMU_TEST_CONFIG slicer_bypass_tool=1')
+        self.assertEqual(self.mmu.bypass_tool(), -1)
+        self.assertNotIn('T4', self.hh.gcode.ready_gcode_handlers)
+        self.assert_error('require_bowden_move')
+
+    def test_the_documentation_does_not_suggest_homing_gates_to_the_entry_sensor(self):
+        import os
+        path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'config', 'macros', 'mmu_software.cfg')
+        with open(path, encoding='utf-8') as f:
+            suggests = 'gate_homing_endstop: extruder homes' in f.read()
+        self.assertFalse(suggests)
+
+    def test_the_option_is_refused_without_a_bypass_unit(self):
+        self.mmu.mmu_machine.unit_with_bypass = None
+        self.assertEqual(self.mmu.refresh_bypass_tool(), -1)
+        self.logged_startup_problem('bypass')
+
+    def test_the_option_is_refused_when_the_entry_sensor_is_not_on_the_bypass(self):
+        self.mmu.sensor_manager.bypass_sensors_map.pop('extruder')
+        self.assertEqual(self.mmu.refresh_bypass_tool(), -1)
+        self.logged_startup_problem('entry sensor')
+
+    def test_a_gate_only_user_is_not_vetoed_by_a_disabled_entry_sensor(self):
+        self.gcode('MMU_SELECT GATE=2', settle=3.0)
+        check_sensor = self.mmu.sensor_manager.check_sensor
+        self.mmu.sensor_manager.check_sensor = lambda name, *a, **k: None if name == 'extruder' else check_sensor(name, *a, **k)
+        self.gcode('MMU_LOAD', settle=8.0)
+        self.assertEqual(self.hh.errors, [])
+        self.assertEqual(self.mmu.filament_pos, FILAMENT_POS_LOADED)
+
+    def test_a_gate_only_user_is_not_vetoed_by_a_filament_at_the_entry_sensor(self):
+        self.gcode('MMU_SELECT GATE=2', settle=3.0)
+        self.set_entry_sensor(True)
+        self.gcode('MMU_LOAD', settle=8.0)
+        self.assertNotIn('toolhead path', self.error_text())
+
+
+class TestOptionOnWithoutABypassUnit(unittest.TestCase):
+    """The option needs a bypass: a machine without one never makes it a slicer tool"""
+
+    PROFILE = profiles.ENCODER.derive('encoder_slicer_no_bypass', syms={
+        'PARAM_SLICER_BYPASS_TOOL': 1, 'PARAM_BYPASS_RUNOUT': 1,
+        'MMU_HAS_SENSOR_EXTRUDER': True, 'PIN_EXTRUDER_SENSOR': 'PG14'})
+
+    def test_no_bypass_tool_and_an_error(self):
+        hh = session(self.PROFILE)
+        self.addCleanup(hh.close)
+        hh.boot(calibrate=True)
+        mmu = hh.mmu
+        self.assertEqual(mmu.p.slicer_bypass_tool, 1, 'the profile did not turn the option on: the test is vacuous')
+        self.assertIsNone(mmu.mmu_machine.unit_with_bypass)
+        self.assertEqual(mmu.bypass_tool(), -1)
+        self.assertEqual(mmu.get_status(0)['bypass_tool'], -1)
+        self.assertNotIn('T%d' % mmu.num_gates, hh.gcode.ready_gcode_handlers)
+        self.assertTrue(any('slicer_bypass_tool needs a bypass' in line for line in hh.console + hh.errors))
+
+
+class TestRound3StartCheck(SlicerBypassCase):
+    """Round 3: the start check never checks gates while the bypass path is unconfirmed"""
+
+    def setup_two_colors(self):
+        self.gcode(
+            'MMU_START_SETUP INITIAL_TOOL=0 REFERENCED_TOOLS=0,1 '
+            'TOOL_COLORS=ffffff,000000,000000,000000 TOOL_TEMPS=220,220,220,220 '
+            'TOOL_MATERIALS=PLA,PLA,PLA,PLA FILAMENT_NAMES=a,b,c,d', settle=2.0)
+
+    def test_the_start_check_skips_the_gates_while_the_path_is_unverified(self):
+        self.mmu.select_bypass()
+        self.mmu.set_filament_pos_state(FILAMENT_POS_UNLOADED, silent=True)
+        self.assertTrue(self.mmu.bypass_path_unverified)
+        self.setup_two_colors()
+        n = len(self.hh.gcode.executed)
+        self.gcode('MMU_START_CHECK', settle=5.0)
+        self.assertFalse(any(c.startswith('MMU_CHECK_GATE') for c in self.hh.gcode.executed[n:]))
+        self.assertEqual(self.hh.errors, [])
+        self.assertTrue(any('Skipping gate check' in c for c in self.hh.gcode.executed[n:]))
+
+    def test_the_status_shows_the_bypass_flags_with_the_option_on(self):
+        self.mmu.mark_bypass_used()
+        status = self.status()
+        self.assertIs(status['bypass_path_unverified'], True)
+        self.assertIs(status['bypass_flush_owed'], True)
+        self.mmu.set_bypass_path_unverified(False)
+        self.assertIs(self.status()['bypass_path_unverified'], False)
+
+
+class TestRound3OptionOffStatus(SlicerBypassCase):
+
+    slicer_bypass_tool = 0
+
+    def test_the_status_has_no_bypass_flags_with_the_option_off(self):
+        status = self.status()
+        self.assertNotIn('bypass_path_unverified', status)
+        self.assertNotIn('bypass_flush_owed', status)
 
 
 class OtherMachineChecks:

@@ -189,6 +189,7 @@ class MmuFilamentMovement:
             None. Updates gate state in place or raises MmuError when preload fails.
         """
         gate = self.gate_selected
+        self.check_gate_load_allowed() # slicer_bypass_tool: gate filament heads for the shared path
 
         def run_post_preload_macro():
             # Run POST_PRELOAD sequence macro
@@ -377,6 +378,7 @@ class MmuFilamentMovement:
         Returns:
             float: Overshoot past the gate homing point that later stages should account for.
         """
+        self.check_gate_load_allowed() # slicer_bypass_tool: preload, gate checks and the step commands reach here directly
         profile = self._gate_profile(allow_retry=allow_retry)
         if not mark_empty_on_failure:
             # Validate up front so a config error escapes as itself rather than as a

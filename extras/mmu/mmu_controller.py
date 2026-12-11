@@ -1010,6 +1010,11 @@ class MmuController(MmuFilamentMovement):
         status['fans'] = [unit.fan_manager.get_status(eventtime) for unit in self.mmu_machine.units
                           if getattr(unit, 'fan_manager', None) is not None and unit.fan_manager.has_fans()]
 
+        # slicer_bypass_tool only: macros read these to avoid moving gate filament while the bypass path is unconfirmed
+        if self.bypass_tool() >= 0:
+            status['bypass_path_unverified'] = self.bypass_path_unverified
+            status['bypass_flush_owed'] = self.bypass_flush_owed
+
         # Development/testing hook
         if hasattr(self, "developer_status_update"):
             status.update(self.developer_status_update)
@@ -3560,17 +3565,30 @@ class MmuController(MmuFilamentMovement):
         return self._bypass_tool
 
 
+    def bypass_tool_problem(self):
+        """Why slicer_bypass_tool can't be used on this machine (so the bypass is not a slicer tool), else None"""
+        sensor_manager = getattr(self, 'sensor_manager', None)
+        if sensor_manager is None or not sensor_manager.has_configured_sensor(SENSOR_EXTRUDER_ENTRY):
+            return "slicer_bypass_tool needs the extruder entry sensor and none is configured, so the bypass is not a slicer tool. Fit the sensor or set slicer_bypass_tool: 0"
+        if self.mmu_machine.unit_with_bypass is None:
+            return "slicer_bypass_tool needs a bypass and none is configured, so the bypass is not a slicer tool. Set slicer_bypass_tool: 0"
+        if SENSOR_EXTRUDER_ENTRY not in sensor_manager.bypass_sensors_map:
+            return "slicer_bypass_tool needs the extruder entry sensor on the bypass's toolhead, so the bypass is not a slicer tool. Set slicer_bypass_tool: 0"
+        for unit in self.mmu_machine.units:
+            if unit.p.gate_homing_endstop == SENSOR_EXTRUDER_ENTRY:
+                return "slicer_bypass_tool can't be used with gate_homing_endstop: extruder (gates would home to the sensor the bypass shares), so the bypass is not a slicer tool. Set slicer_bypass_tool: 0"
+            if not unit.require_bowden_move:
+                return "slicer_bypass_tool can't be used with require_bowden_move: 0 (gates would load to the sensor the bypass shares), so the bypass is not a slicer tool. Set slicer_bypass_tool: 0"
+        return None
+
+
     def refresh_bypass_tool(self):
         """
         Works out bypass_tool(). Done at ready and whenever slicer_bypass_tool changes, not on every read.
         The bypass can't be checked without the extruder entry sensor, so then it is not a slicer tool
-        (the same test as the slicer_bypass_tool parameter's guard)
+        (see bypass_tool_problem())
         """
-        sensor_manager = getattr(self, 'sensor_manager', None)
-        if self.p.slicer_bypass_tool and sensor_manager is not None and sensor_manager.has_configured_sensor(SENSOR_EXTRUDER_ENTRY):
-            self._bypass_tool = self.num_gates
-        else:
-            self._bypass_tool = -1
+        self._bypass_tool = self.num_gates if self.p.slicer_bypass_tool and self.bypass_tool_problem() is None else -1
         return self._bypass_tool
 
 
@@ -3617,10 +3635,7 @@ class MmuController(MmuFilamentMovement):
 
     def log_bypass_startup_warnings(self):
         if self.p.slicer_bypass_tool and self.bypass_tool() < 0:
-            self.log_error(
-                "slicer_bypass_tool needs the extruder entry sensor and none is configured, "
-                "so the bypass is not a slicer tool. Fit the sensor or set slicer_bypass_tool: 0"
-            )
+            self.log_error(self.bypass_tool_problem())
         elif self.bypass_tool() >= 0 and not self.p.bypass_runout:
             self.log_warning(
                 "Warning: slicer_bypass_tool is on but bypass_runout is off, so a bypass filament runout "
@@ -3833,8 +3848,12 @@ class MmuController(MmuFilamentMovement):
             self.mark_bypass_used() # Every bypass load attempt starts unverified
             self.check_bypass_load_allowed()
         elif self.gate_selected >= 0 and not extruder_only:
+            # The entry sensor only vetoes once the bypass has been involved since the path was last confirmed clear
             self.check_gate_load_allowed(
-                sensor_veto=self.mmu_unit().require_bowden_move and self.filament_pos < FILAMENT_POS_END_BOWDEN
+                sensor_veto=(
+                    self.mmu_unit().require_bowden_move and self.filament_pos < FILAMENT_POS_END_BOWDEN
+                    and (self.bypass_flush_owed or self.bypass_path_unverified)
+                )
             )
             self.flush_bypass_tail_if_owed()
 

@@ -48,7 +48,9 @@ class MmuMachineParameters(TunableParametersBase):
     def _on_slicer_bypass_tool(self, old, new):
         mmu = self._mmu_machine.mmu
         mmu.register_bypass_tool_command()
-        if new and not old and mmu.gate_selected == TOOL_GATE_BYPASS:
+        if new and mmu.bypass_tool() < 0:
+            mmu.log_error(mmu.bypass_tool_problem())
+        if new and not old and mmu.bypass_tool() >= 0 and mmu.gate_selected == TOOL_GATE_BYPASS:
             mmu.mark_bypass_used() # Its filament was never confirmed
 
     def _on_macro_change(self, old, new):
