@@ -85,9 +85,7 @@ class UnloadEjectMixin:
         if in_bypass and mmu.bypass_tool() >= 0 and mmu.filament_pos != FILAMENT_POS_LOADED:
             # Not loaded (already unloaded, a failed load, or never fed): never form a tip or cut it again. If the
             # entry sensor still sees filament, let the extruder release what its gears may hold (no cut) so it can be pulled out
-            if mmu.sensor_manager.check_sensor(SENSOR_EXTRUDER_ENTRY):
-                mmu.set_filament_pos_state(FILAMENT_POS_IN_EXTRUDER, silent=True)
-                mmu.unload_sequence(bowden_move=0., form_tip=FORM_TIP_NONE, extruder_only=True)
+            mmu.release_gripped_bypass()
             mmu.set_filament_pos_state(FILAMENT_POS_UNLOADED)
             mmu.log_always("Bypass is not loaded. Pull any filament out of the toolhead path")
         elif extruder_only:

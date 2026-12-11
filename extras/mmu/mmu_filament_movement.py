@@ -1390,7 +1390,7 @@ class MmuFilamentMovement:
 # LOAD BOWDEN LOGIC
 # -----------------------------------------------------------------------------------------------------------
 
-    def _load_bowden(self, length=None, start_pos=0.):
+    def _load_bowden(self, length=None, start_pos=0., extra_buffer=0.):
         """
         Perform the fast bowden load portion between the gate and the extruder area.
         Usually the full length but if 'full' is False a specific length can be specified
@@ -1401,6 +1401,7 @@ class MmuFilamentMovement:
         Args:
             length: Requested bowden travel distance. When omitted, the calibrated bowden length is used.
             start_pos: Distance already consumed before the bowden move begins, such as gate overshoot with encoder
+            extra_buffer: Further distance left for homing (slicer_bypass_tool's slow first load after the bypass)
 
         Returns:
             tuple[float, float]:
@@ -1440,7 +1441,7 @@ class MmuFilamentMovement:
                 # A reserved buffer must only subtract from the remaining fast move. In
                 # particular, a large entry-to-extruder offset must not make the buffer
                 # negative and turn its subtraction into an unintended forward move.
-                extruder_homing_buffer = min(max(extruder_homing_buffer, 0.), length)
+                extruder_homing_buffer = min(max(extruder_homing_buffer + extra_buffer, 0.), length)
                 length -= extruder_homing_buffer # Reduce fast move distance
 
             ratio = None
@@ -1691,12 +1692,14 @@ class MmuFilamentMovement:
         return True
 
 
-    def _home_to_extruder(self, extra_homing=0.):
+    def _home_to_extruder(self, extra_homing=0., min_distance=None):
         """
         Home filament to the extruder gear. This is the reference point for extruder loading.
 
         Args:
             extra_homing: Additional homing distance budget.
+            min_distance: Always homes to the extruder entry sensor, and a trigger sooner than this is something in
+                the path (slicer_bypass_tool's slow first load after the bypass)
 
         Returns:
             [float or None]
@@ -1710,12 +1713,13 @@ class MmuFilamentMovement:
         measured = 0.
         homing_movement = None
         homing_max = extra_homing + u.p.extruder_homing_max
+        endstop = u.p.extruder_homing_endstop if min_distance is None else SENSOR_EXTRUDER_ENTRY
 
-        if u.p.extruder_homing_endstop == SENSOR_EXTRUDER_NONE:
+        if endstop == SENSOR_EXTRUDER_NONE:
             # Shouldn't get here
             homed = True
 
-        elif u.p.extruder_homing_endstop == SENSOR_EXTRUDER_ENCODER:
+        elif endstop == SENSOR_EXTRUDER_ENCODER:
             if self.has_encoder():
                 homing_movement, homed, measured, _ = self._home_to_extruder_collision_detection(homing_max)
             else:
@@ -1726,7 +1730,7 @@ class MmuFilamentMovement:
 
         else:
             self.log_debug(
-                f"Homing to extruder '{u.p.extruder_homing_endstop}' endstop "
+                f"Homing to extruder '{endstop}' endstop "
                 f"up to {homing_max:.1f}mm"
             )
 
@@ -1735,17 +1739,21 @@ class MmuFilamentMovement:
                 homing_max,
                 motor="gear",
                 homing_move=1,
-                endstop_name=u.p.extruder_homing_endstop,
+                endstop_name=endstop,
             )
 
             if homed:
                 self.log_debug(
-                    f"Extruder endstop '{u.p.extruder_homing_endstop}' "
+                    f"Extruder endstop '{endstop}' "
                     f"reached after {homing_movement:.1f}mm "
                     f"(measured {measured:.1f}mm)"
                 )
 
-                if u.p.extruder_homing_endstop == SENSOR_EXTRUDER_ENTRY:
+                if min_distance is not None and homing_movement < min_distance:
+                    self.set_filament_pos_state(FILAMENT_POS_END_BOWDEN)
+                    raise self.bypass_path_blocked(homing_movement)
+
+                if endstop == SENSOR_EXTRUDER_ENTRY:
                     self.set_filament_pos_state(FILAMENT_POS_HOMED_ENTRY)
 
                     # Close the fixed gap from the entry sensor to the extruder gear.
@@ -1758,7 +1766,7 @@ class MmuFilamentMovement:
 
                 elif (
                     u.has_buffer()
-                    and u.p.extruder_homing_endstop == SENSOR_COMPRESSION
+                    and endstop == SENSOR_COMPRESSION
                 ):
                     # Estimate the midpoint of buffer for accurate bowden length determination.
                     homing_movement -= (u.buffer.buffer_range / 2.0)
@@ -1767,7 +1775,7 @@ class MmuFilamentMovement:
             self.set_filament_pos_state(FILAMENT_POS_END_BOWDEN)
             distance = f"{homing_movement:.1f}mm" if homing_movement is not None else "unknown distance"
             raise MmuError(
-                f"Filament from {self.gate_name()} did not reach extruder '{u.p.extruder_homing_endstop}' "
+                f"Filament from {self.gate_name()} did not reach extruder '{endstop}' "
                 f"endstop after moving {distance}",
                 hint=f"Check for a jam in the {self.gate_name()} bowden or at the extruder entrance "
                      "(or increase 'extruder_homing_max' if the bowden is longer), " + HINT_RELOAD
@@ -1857,6 +1865,7 @@ class MmuFilamentMovement:
             # Important to wait for filaments with wildly different print temps. In practice, the time taken
             # to perform a swap should be adequate to reach the target temp but better safe than sorry
             self._ensure_safe_extruder_temperature(wait=True)
+            self._load_moved_filament = True # From here the extruder moves filament
             bowden_extra = None
 
             has_toolhead = self.sensor_manager.has_sensor(SENSOR_TOOLHEAD)
@@ -2569,6 +2578,7 @@ class MmuFilamentMovement:
         Returns:
             None. Performs the load workflow, updates state and telemetry, or raises MmuError on failure.
         """
+        self._load_moved_filament = False
         self.guard_load_sequence(extruder_only) # slicer_bypass_tool: refuses unless a person has confirmed the path
         with self._wrap_residual_heating(purge if not skip_extruder else PURGE_NONE):
             self._load_sequence(bowden_move, skip_extruder, purge, extruder_only)
@@ -2613,12 +2623,20 @@ class MmuFilamentMovement:
             td1_token = td1_mgr.begin_load(self.gate_selected)
         td1_success = False
 
+        # slicer_bypass_tool: a bypass end may still be partly in the path, so the first gate load after it stops the
+        # fast move short and homes slowly to the entry sensor
+        careful = (
+            not extruder_only and full and not initial_calibration and u.require_bowden_move
+            and self.gate_selected >= 0 and self.bypass_tool() >= 0 and self.bypass_slow_load_owed
+        )
+        slow_homed = False
+
         try:
             must_home = False
             if not extruder_only:
                 current_action = self._set_action(ACTION_LOADING)
                 if full:
-                    must_home = self._must_home_to_extruder() or initial_calibration
+                    must_home = self._must_home_to_extruder() or initial_calibration or careful
                 else:
                     skip_extruder = True
 
@@ -2726,14 +2744,26 @@ class MmuFilamentMovement:
                     extruder_homing_buffer = 0.
                     bowden_move_ratio = None
 
+                    careful = careful and start_filament_pos < FILAMENT_POS_END_BOWDEN
+                    careful_buffer = 0.
+                    if careful:
+                        # Homes to the entry sensor, which a normal buffer only leaves room for when that is the extruder endstop
+                        gap = 0. if u.p.extruder_homing_endstop == SENSOR_EXTRUDER_ENTRY else u.toolhead_wrapper.p.toolhead_entry_to_extruder
+                        careful_buffer = BYPASS_CAREFUL_MARGIN + gap
+
                     if u.require_bowden_move and start_filament_pos < FILAMENT_POS_END_BOWDEN:
                         # Homing buffer is the shortfall in desired bowden move
-                        bowden_move_ratio, extruder_homing_buffer = self._load_bowden(bowden_move, start_pos=start_overshoot)
+                        bowden_move_ratio, extruder_homing_buffer = self._load_bowden(
+                            bowden_move, start_pos=start_overshoot, extra_buffer=careful_buffer
+                        )
                         bowden_travel = bowden_move - extruder_homing_buffer
 
                     if start_filament_pos < FILAMENT_POS_HOMED_EXTRUDER:
                         if must_home:
-                            homing_movement = self._home_to_extruder(extruder_homing_buffer)
+                            homing_movement = self._home_to_extruder(
+                                extruder_homing_buffer, min_distance=BYPASS_CAREFUL_MARGIN / 2 if careful else None
+                            )
+                            slow_homed = careful
                             bowden_travel += homing_movement
                             extruder_homing_buffer = 0. # Don't reuse
 
@@ -2758,6 +2788,8 @@ class MmuFilamentMovement:
                     if full and not skip_extruder:
                         u.calibrator.note_load_telemetry(self.gate_selected, bowden_move, bowden_travel, bowden_move_ratio)
 
+            if slow_homed:
+                self.set_bypass_slow_load_owed(False) # One gate load has proved the path: normal speed again
             self.movequeue_wait()
             msg = "Load of %.1fmm filament successful" % self.drive().get_filament_position()
             if self.can_use_encoder():

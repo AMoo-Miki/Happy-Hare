@@ -176,7 +176,9 @@ class MmuController(MmuFilamentMovement):
         self.bypass_filament = {}       # Bypass has no gate-map row so its filament attributes live here
         self.bypass_path_unverified = self._saved_bypass_path_unverified() # With slicer_bypass_tool: bypass filament may still be in the shared path. Persisted, never cleared by reinit()
         self.bypass_flush_owed = self._saved_bypass_flush_owed() # ... and the extruder may still grip a bypass end: flushed before a gate loads. Persisted
+        self.bypass_slow_load_owed = self._saved_bypass_flag(VARS_MMU_BYPASS_SLOW_LOAD_OWED) # ... and the first gate load after it homes slowly to the entry sensor. Persisted
         self._bypass_clear_offered = False # The pause dialog offers MMU_BYPASS_CLEAR
+        self._load_moved_filament = False # Set once a load sequence has the extruder move filament (a failed bypass load is then IN_EXTRUDER)
         self._unload_tip_started = False # Set by unload_sequence once it forms a tip or cuts (a bypass unload that fails after is never restored to LOADED)
         self._bypass_pending = None     # With slicer_bypass_tool: the tool change a pause waits for a person to finish (memory only)
         self.filament_pos = FILAMENT_POS_UNKNOWN
@@ -3655,7 +3657,11 @@ class MmuController(MmuFilamentMovement):
         Reads both persisted flags. Before the gate is restored a missing value is not decided (restoring the
         bypass sets them anyway); after, the default applies and is saved
         """
-        for attr, name in (('bypass_path_unverified', VARS_MMU_BYPASS_PATH_UNVERIFIED), ('bypass_flush_owed', VARS_MMU_BYPASS_FLUSH_OWED)):
+        for attr, name in (
+            ('bypass_path_unverified', VARS_MMU_BYPASS_PATH_UNVERIFIED),
+            ('bypass_flush_owed', VARS_MMU_BYPASS_FLUSH_OWED),
+            ('bypass_slow_load_owed', VARS_MMU_BYPASS_SLOW_LOAD_OWED),
+        ):
             saved = self.var_manager.get(name, None)
             if saved is not None:
                 setattr(self, attr, bool(saved))
@@ -3688,9 +3694,18 @@ class MmuController(MmuFilamentMovement):
         self._set_bypass_flag('bypass_flush_owed', VARS_MMU_BYPASS_FLUSH_OWED, owed)
 
 
+    def set_bypass_slow_load_owed(self, owed):
+        """
+        Persists whether the next gate load must home slowly to the entry sensor (a partly pulled bypass end
+        could be rammed by the fast bowden move). Set with the other flags; cleared by a completed gate load
+        """
+        self._set_bypass_flag('bypass_slow_load_owed', VARS_MMU_BYPASS_SLOW_LOAD_OWED, owed)
+
+
     def mark_bypass_used(self):
         self.set_bypass_path_unverified(True)
         self.set_bypass_flush_owed(True)
+        self.set_bypass_slow_load_owed(True)
 
 
     def actively_printing(self):
@@ -3775,6 +3790,17 @@ class MmuController(MmuFilamentMovement):
                 raise MmuError("Filament is still in the toolhead path. Pull it out, then %s" % retry)
 
 
+    def bypass_path_blocked(self, travelled):
+        """The first gate load after the bypass reached the entry sensor too soon: something is in the path"""
+        self.set_bypass_path_unverified(True)
+        reason = (
+            "The extruder entry sensor triggered after only %.0fmm of slow homing, so something is in the toolhead path. "
+            "Pull it all the way out, then run MMU_BYPASS_CLEAR and load the gate again" % travelled
+        )
+        self._offer_bypass_clear(reason)
+        return MmuError(reason, hint="Pull it out, run MMU_BYPASS_CLEAR, then load the gate again")
+
+
     def check_bypass_load_allowed(self):
         """
         A bypass load needs filament a person fed to the extruder (the sensor only vetoes: it can't tell
@@ -3852,6 +3878,24 @@ class MmuController(MmuFilamentMovement):
             raise MmuError("Bypass filament is still in the toolhead. Press Unload (or pull it out), then %s" % retry)
 
 
+    def release_gripped_bypass(self):
+        """
+        A bypass that isn't LOADED (a failed load records it so) may still be gripped by the gears while the
+        entry sensor sees it: let the extruder release it, without a cut, so a person can pull it out
+        """
+        if self.bypass_tool() < 0 or self.gate_selected != TOOL_GATE_BYPASS or self.filament_pos == FILAMENT_POS_LOADED:
+            return
+        if self.sensor_manager.check_sensor(SENSOR_EXTRUDER_ENTRY):
+            self.set_filament_pos_state(FILAMENT_POS_IN_EXTRUDER, silent=True)
+            self.unload_sequence(bowden_move=0., form_tip=FORM_TIP_NONE, extruder_only=True)
+            self.set_filament_pos_state(FILAMENT_POS_UNLOADED)
+
+
+    def failed_bypass_load_pos(self):
+        """State after a failed bypass load: in the extruder if its gears already moved filament, else unloaded"""
+        return FILAMENT_POS_IN_EXTRUDER if self._load_moved_filament else FILAMENT_POS_UNLOADED
+
+
     def bypass_hand_change(self, slicer_tool, form_tip, purge, prev_tool=None, temp_tool=None):
         """
         An in-print change that involves the bypass. The machine does only what is safe by itself (unload
@@ -3877,6 +3921,7 @@ class MmuController(MmuFilamentMovement):
         self.set_bypass_pending(slicer_tool, form_tip, purge, temp_tool=temp_tool)
         if self.is_mmu_paused():
             self._apply_pending_pause_temp()
+        self.release_gripped_bypass()
         if self.gate_selected == TOOL_GATE_BYPASS and self.filament_pos == FILAMENT_POS_LOADED:
             self._unload_bypass(form_tip=form_tip) # Form tip/cut once, extruder only
             raise MmuError(BYPASS_PULL_MSG, hint="Press Resume when it is out")
@@ -3901,6 +3946,8 @@ class MmuController(MmuFilamentMovement):
                 if self.filament_pos == FILAMENT_POS_LOADED and not to_bypass:
                     self._unload_bypass(form_tip=form_tip) # Once: the cut end then waits for a person
                 else:
+                    if not to_bypass:
+                        self.release_gripped_bypass()
                     self._lower_bypass_state_if_clear("run T%d again" % slicer_tool)
                 if not to_bypass:
                     self.check_gate_load_allowed(retry="T%d again" % slicer_tool, target_is_gate=True) # Before any gate is selected
@@ -4000,6 +4047,10 @@ class MmuController(MmuFilamentMovement):
             if not entry:
                 raise MmuError(BYPASS_FEED_MSG)
         else:
+            if self.gate_selected == TOOL_GATE_BYPASS and self.filament_pos != FILAMENT_POS_LOADED and entry:
+                with self.wrap_sync_gear_to_extruder():
+                    with self.wrap_suspend_filament_monitoring():
+                        self.release_gripped_bypass()
             if self.bypass_path_unverified:
                 if entry is None:
                     raise MmuError("The extruder entry sensor is disabled, so the toolhead path can't be checked. Enable it, then press Resume")
@@ -4054,6 +4105,7 @@ class MmuController(MmuFilamentMovement):
         """The bypass filament ran out in a print: it is unloaded, and Resume reloads it once fed"""
         self.set_filament_pos_state(FILAMENT_POS_UNLOADED, silent=True)
         self.set_bypass_flush_owed(True) # The old end may still be gripped below the entry sensor
+        self.set_bypass_slow_load_owed(True)
         self.set_bypass_pending(self.bypass_tool(), FORM_TIP_SLICER, PURGE_SLICER)
         if self.is_mmu_paused():
             self._apply_pending_pause_temp()
@@ -4367,7 +4419,7 @@ class MmuController(MmuFilamentMovement):
             self.load_sequence(bowden_move=0., extruder_only=True, purge=purge) # Refuses unless the entry sensor sees fed filament
         except (MmuError, self.printer.command_error):
             if self.bypass_tool() >= 0:
-                self.set_filament_pos_state(FILAMENT_POS_UNLOADED, silent=True) # Never "unknown": a bypass is loaded or it is not
+                self.set_filament_pos_state(self.failed_bypass_load_pos(), silent=True) # Never "unknown": a bypass is loaded or it is not
             raise
         finally:
             self.toolchange_purge_volume = self._slicer_purge_volume = self._material_purge_volume = 0.

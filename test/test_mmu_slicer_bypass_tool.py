@@ -23,6 +23,7 @@ FILAMENT_POS_IN_EXTRUDER = 9
 FILAMENT_POS_LOADED = 10
 TOOL_GATE_BYPASS = -2
 TIP_AT_GATE = -40.0
+FORM_TIP_NONE = 0
 FORM_TIP_SLICER = 1
 FORM_TIP_STANDALONE = 2
 PURGE_SLICER = 1
@@ -332,7 +333,8 @@ class TestBypassTool(SlicerBypassCase):
         self.assertEqual(self.mmu.gate_selected, TOOL_GATE_BYPASS)
 
     def test_after_pause_recovery_the_bypass_is_not_cut_again(self):
-        # Recovery used to leave the bypass IN_EXTRUDER: it is never cut again, and only a clear sensor lowers it
+        # Recovery used to leave the bypass IN_EXTRUDER: it is never cut again. The gears release what the sensor
+        # still sees (no cut) and the path stays unverified until a person confirms it
         self.load_bypass()
         unloads = self.count_bypass_unloads()
         self.gcode('MMU_CHANGE_TOOL TOOL=1', settle=5.0)
@@ -340,9 +342,10 @@ class TestBypassTool(SlicerBypassCase):
 
         self.hh.gcode.errors.clear()
         self.gcode('MMU_CHANGE_TOOL TOOL=1', settle=5.0)
-        self.assert_error('Bypass filament is still in the toolhead')
+        self.assert_error('MMU_BYPASS_CLEAR')
         self.assertEqual(len(unloads), 1)
-        self.assertEqual(self.mmu.filament_pos, FILAMENT_POS_IN_EXTRUDER, 'lowered without reading a clear sensor')
+        self.assertEqual(self.mmu.filament_pos, FILAMENT_POS_UNLOADED)
+        self.assertTrue(self.mmu.bypass_path_unverified)
 
         self.set_entry_sensor(False)
         self.hh.gcode.errors.clear()
@@ -2243,6 +2246,147 @@ class TestRound2Correctness(SlicerBypassCase):
         self.hh.printer.send_event('idle_timeout:idle', self.hh.reactor.monotonic())
         self.hh.settle(3.0)
         self.assert_paused(pending=4)
+
+
+class TestRound3PathSafety(SlicerBypassCase):
+    """Round 3: the first gate load after the bypass is slow, and a gripped bypass is released"""
+
+    def after_the_bypass_on_gate(self, gate=1):
+        self.mmu.mark_bypass_used()
+        self.gcode('MMU_SELECT GATE=%d' % gate, settle=3.0)
+        self.gcode('MMU_BYPASS_CLEAR')
+        self.assertEqual(self.hh.errors, [])
+
+    def load_moves(self, since):
+        return [h for h in self.hh.filament().history[since:] if h[2] == 'move']
+
+    def test_the_first_gate_load_after_the_bypass_homes_slowly_to_the_entry_sensor(self):
+        self.after_the_bypass_on_gate()
+        n = len(self.hh.filament().history)
+        self.gcode('MMU_LOAD', settle=10.0)
+        self.assertEqual(self.hh.errors, [])
+        self.assert_gate_loaded(1)
+        bowden = self.mmu.mmu_unit().calibrator.get_bowden_length()
+        fast = max(h[1] for h in self.load_moves(n))
+        self.assertLess(fast, bowden - 100. + 1., 'the first load after the bypass made the fast blind bowden move')
+        homing = [h for h in self.hh.filament().history[n:] if 'homing' in h[2] and 'extruder' in h[2]]
+        self.assertEqual(len(homing), 1)
+        self.assertGreater(homing[0][1] + fast, bowden - 100., 'the homing move did not reach the entry sensor')
+
+    def test_after_one_successful_load_the_speed_returns(self):
+        self.after_the_bypass_on_gate()
+        self.gcode('MMU_LOAD', settle=10.0)
+        self.assertFalse(self.mmu.bypass_slow_load_owed)
+        self.assertEqual(self.mmu.var_manager.get('mmu_state_bypass_slow_load_owed', None), False)
+        self.gcode('MMU_UNLOAD', settle=10.0)
+        n = len(self.hh.filament().history)
+        self.gcode('MMU_LOAD', settle=10.0)
+        self.assertEqual(self.hh.errors, [])
+        bowden = self.mmu.mmu_unit().calibrator.get_bowden_length()
+        self.assertGreater(max(h[1] for h in self.load_moves(n)), bowden - 100.)
+
+    def test_a_sensor_that_triggers_early_is_something_in_the_path(self):
+        self.after_the_bypass_on_gate()
+        move_filament = self.mmu.move_filament
+        def early(trace, *args, **kwargs):
+            if 'Homing filament to extruder endstop' in trace:
+                return 3., True, 3., 0.
+            return move_filament(trace, *args, **kwargs)
+        self.mmu.move_filament = early
+        self.gcode('MMU_LOAD', settle=10.0)
+        self.assert_error('MMU_BYPASS_CLEAR')
+        self.assertNotEqual(self.mmu.filament_pos, FILAMENT_POS_LOADED)
+        self.assertTrue(self.mmu.bypass_path_unverified)
+        self.assertTrue(self.mmu.bypass_slow_load_owed, 'a failed load must stay slow')
+
+    def test_the_slow_load_is_remembered_across_a_restart(self):
+        self.mmu.mark_bypass_used()
+        self.assertEqual(self.mmu.var_manager.get('mmu_state_bypass_slow_load_owed', None), True)
+
+    def grip(self):
+        """The bypass was recorded UNLOADED after a failed load, but the gears may still grip its filament"""
+        self.mmu.select_bypass()
+        self.mmu.set_filament_pos_state(FILAMENT_POS_UNLOADED, silent=True)
+        self.set_entry_sensor(True)
+
+    def count_releases(self):
+        """Counts no-cut extruder-only unloads (the release of a gripped end)"""
+        releases = []
+        unload_sequence = self.mmu.unload_sequence
+        def counted(*args, **kwargs):
+            if kwargs.get('extruder_only') and kwargs.get('form_tip') == FORM_TIP_NONE:
+                releases.append(1)
+            return unload_sequence(*args, **kwargs)
+        self.mmu.unload_sequence = counted
+        return releases
+
+    def test_a_gripped_unloaded_bypass_is_released_before_a_gate_change_out_of_a_print(self):
+        self.grip()
+        releases = self.count_releases()
+        cuts = self.count_bypass_unloads()
+        self.gcode('MMU_CHANGE_TOOL TOOL=1', settle=5.0)
+        self.assertEqual(len(releases), 1, 'the gripped end was not released')
+        self.assertEqual(cuts, [], 'released with a cut')
+        self.assertNotEqual(self.mmu.gate_selected, 1)
+        self.assertNotEqual(self.error_text(), '')
+
+    def test_a_gripped_unloaded_bypass_is_released_when_a_print_pauses_for_a_gate_change(self):
+        self.print_on_bypass()
+        self.mmu.set_filament_pos_state(FILAMENT_POS_UNLOADED, silent=True)
+        releases = self.count_releases()
+        self.gcode('MMU_CHANGE_TOOL TOOL=1', settle=5.0)
+        self.assert_paused(pending=1)
+        self.assertEqual(len(releases), 1, 'the gripped end was not released')
+
+    def test_resume_releases_a_gripped_unloaded_bypass_before_refusing(self):
+        self.print_on_bypass()
+        self.mmu.set_bypass_pending(1, FORM_TIP_SLICER, PURGE_SLICER)
+        self.mmu.set_filament_pos_state(FILAMENT_POS_UNLOADED, silent=True)
+        self.set_entry_sensor(True)
+        self.gcode('MMU_PAUSE', settle=3.0)
+        releases = self.count_releases()
+        self.resume()
+        self.assertEqual(len(releases), 1, 'the gripped end was not released')
+        self.assert_paused(pending=1)
+
+    def test_a_loaded_bypass_is_not_released_without_a_cut(self):
+        self.load_bypass()
+        releases = self.count_releases()
+        self.gcode('MMU_CHANGE_TOOL TOOL=1', settle=5.0)
+        self.assertEqual(releases, [])
+
+    def fail_after_the_nozzle_move(self):
+        from extras.mmu.mmu_utils import MmuError
+        move_filament = self.mmu.move_filament
+        def failing(trace, *args, **kwargs):
+            result = move_filament(trace, *args, **kwargs)
+            if 'Loading filament to nozzle' in trace:
+                raise MmuError('grip lost')
+            return result
+        self.mmu.move_filament = failing
+
+    def test_a_bypass_load_that_failed_after_the_extruder_moved_is_in_the_extruder(self):
+        self.mmu.select_bypass()
+        self.set_entry_sensor(True)
+        self.fail_after_the_nozzle_move()
+        self.gcode('MMU_CHANGE_TOOL TOOL=4', settle=6.0)
+        self.assert_error('grip lost')
+        self.assertEqual(self.mmu.filament_pos, FILAMENT_POS_IN_EXTRUDER)
+
+    def test_mmu_load_that_failed_after_the_extruder_moved_is_in_the_extruder(self):
+        self.mmu.select_bypass()
+        self.set_entry_sensor(True)
+        self.fail_after_the_nozzle_move()
+        self.gcode('MMU_LOAD', settle=6.0)
+        self.assert_error('grip lost')
+        self.assertEqual(self.mmu.filament_pos, FILAMENT_POS_IN_EXTRUDER)
+
+    def test_a_bypass_load_that_failed_before_the_extruder_moved_is_unloaded(self):
+        self.mmu.select_bypass()
+        self.set_entry_sensor(False)
+        self.gcode('MMU_CHANGE_TOOL TOOL=4', settle=6.0)
+        self.assert_error('Bypass is empty')
+        self.assertEqual(self.mmu.filament_pos, FILAMENT_POS_UNLOADED)
 
 
 class OtherMachineChecks:
