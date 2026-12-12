@@ -321,6 +321,28 @@ class TestParkRetraction(ParkRetractionTestCase):
             self.assert_fragment_exact()
             self.assert_nozzle_full()
 
+    def slicer_retracted_toolchange(self, length):
+        # Orca with a toolchange retraction retracts before T, passes it as SLICER_RETRACTION, then
+        # un-retracts it at the part after the change. HH must leave it retracted by exactly that much
+        self.gcode('MMU_LOAD')
+        self.mmu.psm.set_print_state('printing', call_macro=False)
+        self.gcode('MMU_CHANGE_TOOL TOOL=1') # Compensation applies only after the first change
+        self.gcode('G1 E-%.2f' % length)
+        self.gcode('MMU_CHANGE_TOOL TOOL=0 SLICER_RETRACTION=%.2f' % length)
+        self.assert_shortfall(length)
+        self.assertEqual(self.retracted(), 0)
+        self.gcode('G1 E%.2f' % length) # The slicer's un-retraction
+        self.assert_shortfall(0.)
+
+    def test_slicer_retraction_shorter_than_the_park_retraction_is_exact(self):
+        self.slicer_retracted_toolchange(self.mmu.toolchange_retract / 2.)
+
+    def test_slicer_retraction_equal_to_the_park_retraction_is_exact(self):
+        self.slicer_retracted_toolchange(self.mmu.toolchange_retract)
+
+    def test_slicer_retraction_longer_than_the_park_retraction_is_exact(self):
+        self.slicer_retracted_toolchange(self.mmu.toolchange_retract * 2.)
+
 
 class TestRetractionPerExtruder(unittest.TestCase):
 
