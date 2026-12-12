@@ -245,7 +245,7 @@ class MmuChangeToolCommand(BaseCommand):
                         # toolchange retraction when slicer settings are passed to mmu_change_tool
                         slicer_retract_len   = 0
                         slicer_retract_speed = 30
-                        retract_fallback     = False
+                        retract_fallback     = 0 # Slicer retraction the reduced un-retraction can't cover
                         park_macro           = mmu.printer.lookup_object("gcode_macro _MMU_PARK", None)
 
                         # Only compensate when printing post initial change (firmware flag is true regardless if enabled,
@@ -321,19 +321,23 @@ class MmuChangeToolCommand(BaseCommand):
                             mmu.wrap_gcode_command("SET_GCODE_VARIABLE MACRO=_MMU_PARK VARIABLE=retracted_length VALUE=%s" % (retracted_length))
                             mmu.log_info("Adjusting un-retraction to %.1fmm to compensate for unhandled slicer %.1fmm retraction during toolchange" % (retracted_length, slicer_retract_len))
                         else:
+                            # Skipping the un-retraction already leaves the park retraction in place, so only
+                            # the rest of the slicer's retraction is still owed (none when they are equal)
                             mmu.wrap_gcode_command("SET_GCODE_VARIABLE MACRO=_MMU_PARK VARIABLE=retracted_length VALUE=%s" % 0)
-                            retract_fallback = True
+                            retract_fallback = -retracted_length
 
                     # Restore to print deliberately outside of _wrap_gear_synced_to_extruder() to minimize delay after restoring position
                     mmu._continue_after('toolchange', restore=restore)
 
                     # Fall back / edge case - if _mmu_park parking/retraction is bypassed or slicer retraction > retracted_length
                     if slicer_retract_len and park_macro:
-                        if retract_fallback or mmu.park_retracted_length():
-                            mmu.gcode.run_script_from_command("G1 E-%.2f F%d " % (slicer_retract_len, slicer_retract_speed * 60))
+                        # A retraction the restore didn't undo means no park retraction happened: owe all of it
+                        retract = slicer_retract_len if mmu.park_retracted_length() else retract_fallback
+                        if retract > 0:
+                            mmu.gcode.run_script_from_command("G1 E-%.2f F%d " % (retract, slicer_retract_speed * 60))
                             mmu.wrap_gcode_command("SET_GCODE_VARIABLE MACRO=_MMU_PARK VARIABLE=retracted_length VALUE=%s" % 0)
                             mmu._persist_park_retraction()
-                            mmu.log_info("Retracting %.1fmm to compensate for unhandled slicer retraction during toolchange" % (slicer_retract_len))
+                            mmu.log_info("Retracting %.1fmm to compensate for unhandled slicer retraction during toolchange" % (retract))
 
                     toolchange_succeeded = True
 
