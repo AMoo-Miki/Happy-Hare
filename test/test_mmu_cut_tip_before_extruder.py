@@ -53,6 +53,7 @@ class BeforeExtruderCutCase(unittest.TestCase):
     RETRACT_LENGTH = 40.0
     PUSHBACK_LENGTH = 20.0
     DISABLE_SENSORS = ()
+    EXTRA_SYMS = {}
 
     def setUp(self):
         self.hh = session(profiles.get(self.PROFILE).derive(self.PROFILE + '_cutter_before_extruder', syms={
@@ -62,6 +63,7 @@ class BeforeExtruderCutCase(unittest.TestCase):
             'VAR_CUT_TIP_RETRACT_LENGTH': self.RETRACT_LENGTH,
             'VAR_CUT_TIP_PUSHBACK_LENGTH': self.PUSHBACK_LENGTH,
             'VAR_CUT_TIP_RIP_LENGTH': 1.0,
+            **self.EXTRA_SYMS,
         }))
         self.hh.boot(calibrate=True)
         self.addCleanup(self.hh.close)
@@ -431,6 +433,73 @@ class TestCutAlwaysGripped(BeforeExtruderCutCase):
         self.hh.run_gcode('MMU_LOAD')
         self.assertEqual(self.hh.errors, [])
         self.assertEqual(self.mmu.filament_pos, FILAMENT_POS_LOADED)
+
+
+class TestCutPushbackExtruderOnly(BeforeExtruderCutCase):
+    # QIDI's stock order: the extruder alone pushes the fragment down to the gears, so the cut end
+    # of the filament stays at the blade and never goes through the gears
+    BLADE_POS = 85.0                # Before the entry sensor (80); gears at 72
+    PUSHBACK_LENGTH = 13.0          # Reaches the gears (85 - rip 1 - 72 = 12) but can't clear them by 3
+    EXTRA_SYMS = {'BOOL_CUT_TIP_PUSHBACK_EXTRUDER_ONLY': True}
+
+    def cut_lines(self, executed):
+        return [line.split('#')[0].strip() for line in executed[executed.index('_MMU_CUT_TIP'):]]
+
+    def test_pushback_reaching_the_gears_is_accepted(self):
+        self.assertEqual(self.boot_errors, [])
+
+    def test_fragment_is_pushed_by_the_extruder_alone(self):
+        steps = [line for line in self.cut_lines(self.unload()) if line.startswith('_MMU_STEP_MOVE')]
+        self.assertEqual(steps, [
+            '_MMU_STEP_MOVE MOVE=-10.0 SPEED=25.0 MOTOR=gear',                    # Tension
+            '_MMU_STEP_MOVE MOVE=1.0 SPEED=3.0 MOTOR=extruder ALLOW_BYPASS=1',    # Rip
+            '_MMU_STEP_MOVE MOVE=13.0 SPEED=25.0 MOTOR=extruder ALLOW_BYPASS=1',  # Fragment to the gears
+        ])
+
+    def test_unload_records_the_whole_fragment(self):
+        self.unload()
+        self.assert_unloaded()
+        # The push moves the fragment, it doesn't shorten it
+        self.assertAlmostEqual(self.extruder.filament_cut_fragment, self.fragment, places=1)
+
+    def test_next_load_pushes_the_fragment_through(self):
+        self.unload()
+        self.moves.clear()
+        self.hh.run_gcode('MMU_LOAD')
+        self.assertEqual(self.hh.errors, [])
+        self.assertAlmostEqual(self.load_length()[0], 72. - self.fragment - 2., places=1)
+        self.assertEqual(self.mmu.filament_pos, FILAMENT_POS_LOADED)
+
+    def test_extruder_only_unload_needs_no_gear(self):
+        start = len(self.hh.gcode.executed)
+        self.hh.run_gcode('MMU_UNLOAD EXTRUDER_ONLY=1')
+        self.assertEqual(self.hh.errors, [])
+        self.assertFalse(any("couldn't follow the pushback" in w for w in self.warnings), self.warnings)
+        cut = self.cut_lines(self.hh.gcode.executed[start:])
+        self.assertIn('G1 E13.0 F1500.0', cut)
+        self.assertFalse([line for line in cut if line.startswith('_MMU_STEP_MOVE')], cut)
+        self.assertAlmostEqual(self.extruder.filament_cut_fragment, self.fragment, places=1)
+
+    def test_extruder_only_cut_on_runout_continues(self):
+        self.mmu.is_handling_runout = True
+        self.addCleanup(setattr, self.mmu, 'is_handling_runout', False)
+        self.hh.run_gcode('MMU_UNLOAD EXTRUDER_ONLY=1')
+        self.assertEqual(self.hh.errors, [])
+
+
+class TestCutPushbackExtruderOnlyTooShort(BeforeExtruderCutCase):
+    BLADE_POS = 85.0
+    PUSHBACK_LENGTH = 10.0          # Needs >= 85 - 1 - 72 = 12
+    EXTRA_SYMS = {'BOOL_CUT_TIP_PUSHBACK_EXTRUDER_ONLY': True}
+
+    def test_reported_at_bootup(self):
+        self.assertTrue(any("pushback 10.0mm can't reach the extruder gears: need >= 12.0mm" in e
+                            for e in self.boot_errors), self.boot_errors)
+
+    def test_cut_is_refused_before_any_blade_motion(self):
+        executed = self.unload()
+        self.assertTrue(any("can't reach the extruder gears" in e for e in self.hh.errors), self.hh.errors)
+        self.assertFalse(any(line.startswith('_CUT_TIP_DO_CUT_MOTION') for line in executed))
 
 
 del BeforeExtruderCutCase
