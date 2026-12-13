@@ -30,8 +30,8 @@ menu "Toolhead tip cutting     (_MMU_CUT_TIP)"
     default n
     help
       The blade sits before the extruder gears (e.g. Qidi Plus4, Biqu H2,
-      Smart Orbiter 3). The cut fragment is pushed past the gears and purged
-      by the next load (see the Toolhead Tip Cutting doc).
+      Smart Orbiter 3). The cut fragment is pushed past (or, extruder only,
+      out of) the gears and purged by the next load.
 
   config VAR_CUT_TIP_CUTTER_BEFORE_EXTRUDER
     string
@@ -152,7 +152,7 @@ menu "Toolhead tip cutting     (_MMU_CUT_TIP)"
       fragment down to the gears (QIDI's stock order), so the cut end of the
       filament stays at the blade and never goes through the gears. The
       pushback then only needs blade_pos - rip_length -
-      toolhead_extruder_to_nozzle. Otherwise the gear follows, carrying the
+      toolhead_extruder_to_nozzle + 3. Otherwise the gear follows, carrying the
       fragment past the gears and pulling the filament end back to the blade.
 
   config VAR_CUT_TIP_PUSHBACK_EXTRUDER_ONLY

@@ -476,8 +476,9 @@ class TestCutPushbackExtruderOnly(BeforeExtruderCutCase):
         self.assertEqual(self.hh.errors, [])
         self.assertFalse(any("couldn't follow the pushback" in w for w in self.warnings), self.warnings)
         cut = self.cut_lines(self.hh.gcode.executed[start:])
-        self.assertIn('G1 E15.0 F1500.0', cut)
-        self.assertFalse([line for line in cut if line.startswith('_MMU_STEP_MOVE')], cut)
+        # Whether or not the gear is synced, only the extruder pushes
+        self.assertTrue({'G1 E15.0 F1500.0', '_MMU_STEP_MOVE MOVE=15.0 SPEED=25.0 MOTOR=extruder ALLOW_BYPASS=1'} & set(cut), cut)
+        self.assertFalse([line for line in cut if 'MOTOR=gear+extruder' in line], cut)
         self.assertAlmostEqual(self.extruder.filament_cut_fragment, self.fragment, places=1)
 
     def test_extruder_only_cut_on_runout_continues(self):

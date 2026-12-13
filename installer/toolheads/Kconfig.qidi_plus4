@@ -27,8 +27,8 @@ if TOOLHEAD_TYPE_QIDI_PLUS4
   # tension), and the gear had to pull back another 12-13mm before the hall cleared, so the
   # sensor is ~117mm from the nozzle, ~45mm above the gears. At 30 the cut check pulled the
   # full distance it allows and still saw filament, flagging a clean cut as not cut. It must
-  # stay above blade_pos - toolhead_extruder_to_nozzle (20); erring long only costs a
-  # little extra purge on load.
+  # stay above blade_pos - toolhead_extruder_to_nozzle (20); erring long makes the gear
+  # push the cut fragment that much further on load, a little extra purge.
   config PARAM_TOOLHEAD_ENTRY_TO_EXTRUDER
     default 45
   config PARAM_TOOLHEAD_RESIDUAL_FILAMENT
@@ -55,15 +55,15 @@ if TOOLHEAD_TYPE_QIDI_PLUS4
   # QIDI's stock order: the extruder alone pushes the fragment down to the gears, so the cut
   # end never goes back through them
   config BOOL_CUT_TIP_PUSHBACK_EXTRUDER_ONLY
-    default y
+    default y if BOOL_CUT_TIP_CUTTER_BEFORE_EXTRUDER
 
   # The hall sensor is the only runout sensor on the rear spool path, so watch it when
   # printing from the bypass
   config PARAM_BYPASS_RUNOUT
     default 1
 
-  # Cutter: blade 20mm before the gears, so the extruder-only pushback needs 19mm to bring
-  # the fragment down to them (after the 1mm rip) and the retract must cover the pushback.
+  # Cutter: blade 20mm before the gears, so the extruder-only pushback needs 22mm to bring
+  # the fragment (after the 1mm rip) 3mm out of the gear nip and the retract must cover it.
   # QIDI presses twice (Y4.5 then Y4.3, 0.5s each); here both presses go to Y4.3
   if MMU_HAS_TOOLHEAD_CUTTER
     config VAR_CUT_TIP_BLADE_POS
