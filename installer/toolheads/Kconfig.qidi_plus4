@@ -52,13 +52,18 @@ if TOOLHEAD_TYPE_QIDI_PLUS4
   config BOOL_CUT_TIP_CUTTER_BEFORE_EXTRUDER
     default y
 
+  # QIDI's stock order: the extruder alone pushes the fragment down to the gears, so the cut
+  # end never goes back through them
+  config BOOL_CUT_TIP_PUSHBACK_EXTRUDER_ONLY
+    default y
+
   # The hall sensor is the only runout sensor on the rear spool path, so watch it when
   # printing from the bypass
   config PARAM_BYPASS_RUNOUT
     default 1
 
-  # Cutter: blade 20mm before the gears, so the pushback must carry the fragment 23mm
-  # (CUT_PUSHBACK_CLEARANCE past the gears) and the retract must cover the pushback.
+  # Cutter: blade 20mm before the gears, so the extruder-only pushback needs 19mm to bring
+  # the fragment down to them (after the 1mm rip) and the retract must cover the pushback.
   # QIDI presses twice (Y4.5 then Y4.3, 0.5s each); here both presses go to Y4.3
   if MMU_HAS_TOOLHEAD_CUTTER
     config VAR_CUT_TIP_BLADE_POS

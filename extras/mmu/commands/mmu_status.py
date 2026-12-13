@@ -359,8 +359,9 @@ class MmuStatusCommand(BaseCommand):
                 tetn = mmu_unit.toolhead_wrapper.p.toolhead_extruder_to_nozzle
                 lines.append(
                     f"\n- Filament is cut BEFORE the extruder, {blade_pos:.1f}mm from the nozzle "
-                    f"({blade_pos - tetn:.1f}mm before the extruder gears). The cut fragment is pushed back past "
-                    "the gears and purged by the next load"
+                    f"({blade_pos - tetn:.1f}mm before the extruder gears). The cut fragment is pushed "
+                    + ("down to the gears by the extruder alone" if mmu.pushback_extruder_only() else "back past the gears")
+                    + " and purged by the next load"
                 )
                 error = mmu.cut_pushback_error()
                 if error:

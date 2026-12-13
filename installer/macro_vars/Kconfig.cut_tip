@@ -143,6 +143,23 @@ menu "Toolhead tip cutting     (_MMU_CUT_TIP)"
     help
       Pushback distance after cut to keep filament fragment in hotend.
 
+  config BOOL_CUT_TIP_PUSHBACK_EXTRUDER_ONLY
+    bool "Pushback with the extruder only"
+    default n
+    depends on BOOL_CUT_TIP_CUTTER_BEFORE_EXTRUDER
+    help
+      Cutter before the extruder only: the extruder alone pushes the cut
+      fragment down to the gears (QIDI's stock order), so the cut end of the
+      filament stays at the blade and never goes through the gears. The
+      pushback then only needs blade_pos - rip_length -
+      toolhead_extruder_to_nozzle. Otherwise the gear follows, carrying the
+      fragment past the gears and pulling the filament end back to the blade.
+
+  config VAR_CUT_TIP_PUSHBACK_EXTRUDER_ONLY
+    string
+    default "True" if BOOL_CUT_TIP_PUSHBACK_EXTRUDER_ONLY
+    default "False"
+
   config VAR_CUT_TIP_PUSHBACK_DWELL_TIME
     int "Pushback dwell time (ms)     "
     default 0
