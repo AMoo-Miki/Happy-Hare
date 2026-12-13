@@ -439,7 +439,7 @@ class TestCutPushbackExtruderOnly(BeforeExtruderCutCase):
     # QIDI's stock order: the extruder alone pushes the fragment down to the gears, so the cut end
     # of the filament stays at the blade and never goes through the gears
     BLADE_POS = 85.0                # Before the entry sensor (80); gears at 72
-    PUSHBACK_LENGTH = 13.0          # Reaches the gears (85 - rip 1 - 72 = 12) but can't clear them by 3
+    PUSHBACK_LENGTH = 15.0          # Clears the gear nip (85 - rip 1 - 72 + 3 = 15) but not the gears by 3 (16)
     EXTRA_SYMS = {'BOOL_CUT_TIP_PUSHBACK_EXTRUDER_ONLY': True}
 
     def cut_lines(self, executed):
@@ -453,7 +453,7 @@ class TestCutPushbackExtruderOnly(BeforeExtruderCutCase):
         self.assertEqual(steps, [
             '_MMU_STEP_MOVE MOVE=-10.0 SPEED=25.0 MOTOR=gear',                    # Tension
             '_MMU_STEP_MOVE MOVE=1.0 SPEED=3.0 MOTOR=extruder ALLOW_BYPASS=1',    # Rip
-            '_MMU_STEP_MOVE MOVE=13.0 SPEED=25.0 MOTOR=extruder ALLOW_BYPASS=1',  # Fragment to the gears
+            '_MMU_STEP_MOVE MOVE=15.0 SPEED=25.0 MOTOR=extruder ALLOW_BYPASS=1',  # Fragment to the gears
         ])
 
     def test_unload_records_the_whole_fragment(self):
@@ -476,7 +476,7 @@ class TestCutPushbackExtruderOnly(BeforeExtruderCutCase):
         self.assertEqual(self.hh.errors, [])
         self.assertFalse(any("couldn't follow the pushback" in w for w in self.warnings), self.warnings)
         cut = self.cut_lines(self.hh.gcode.executed[start:])
-        self.assertIn('G1 E13.0 F1500.0', cut)
+        self.assertIn('G1 E15.0 F1500.0', cut)
         self.assertFalse([line for line in cut if line.startswith('_MMU_STEP_MOVE')], cut)
         self.assertAlmostEqual(self.extruder.filament_cut_fragment, self.fragment, places=1)
 
@@ -489,16 +489,16 @@ class TestCutPushbackExtruderOnly(BeforeExtruderCutCase):
 
 class TestCutPushbackExtruderOnlyTooShort(BeforeExtruderCutCase):
     BLADE_POS = 85.0
-    PUSHBACK_LENGTH = 10.0          # Needs >= 85 - 1 - 72 = 12
+    PUSHBACK_LENGTH = 14.0          # Needs >= 85 - 1 - 72 + 3 = 15
     EXTRA_SYMS = {'BOOL_CUT_TIP_PUSHBACK_EXTRUDER_ONLY': True}
 
     def test_reported_at_bootup(self):
-        self.assertTrue(any("pushback 10.0mm can't reach the extruder gears: need >= 12.0mm" in e
+        self.assertTrue(any("pushback 14.0mm can't clear the extruder gear nip: need >= 15.0mm" in e
                             for e in self.boot_errors), self.boot_errors)
 
     def test_cut_is_refused_before_any_blade_motion(self):
         executed = self.unload()
-        self.assertTrue(any("can't reach the extruder gears" in e for e in self.hh.errors), self.hh.errors)
+        self.assertTrue(any("can't clear the extruder gear nip" in e for e in self.hh.errors), self.hh.errors)
         self.assertFalse(any(line.startswith('_CUT_TIP_DO_CUT_MOTION') for line in executed))
 
 

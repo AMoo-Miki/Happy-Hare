@@ -68,6 +68,8 @@ class TestQidiPlus4Toolhead(unittest.TestCase):
         kconfig = _parse("qidi_plus4_cutter_after", dict(
             PLUS4_ON_BOX, BOOL_CUT_TIP_CUTTER_BEFORE_EXTRUDER=False))
         self.assertEqual(kconfig.get("VAR_CUT_TIP_CUTTER_BEFORE_EXTRUDER"), "False")
+        # Only a cutter before the extruder pushes the fragment with the extruder alone
+        self.assertEqual(kconfig.get("VAR_CUT_TIP_PUSHBACK_EXTRUDER_ONLY"), "False")
 
     def test_cutter_and_hall_sensor_can_be_disabled(self):
         kconfig = _parse("qidi_plus4_bare", dict(
