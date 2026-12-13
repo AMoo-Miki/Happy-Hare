@@ -664,15 +664,26 @@ class MmuController(MmuFilamentMovement):
     def cutter_before_extruder(self):
         """
         True when '<macro>_VARS' sets cutter_before_extruder, the tip cutting blade being before the extruder.
-        The fragment is then pushed past the gears after the cut, leaving the filament end before the extruder
+        The fragment is then pushed past (or, extruder only, out of) the gears after the cut, leaving the filament
+        end before the extruder
         """
         cut_vars = self.cut_tip_vars()
         return cut_vars is not None and str(cut_vars.get('cutter_before_extruder', False)).lower() == 'true'
 
 
+    def pushback_extruder_only(self):
+        """
+        True when a cutter before the extruder has the extruder alone push the cut fragment down to
+        the gears (QIDI's stock order), so the cut end of the filament never goes through them
+        """
+        return (self.cutter_before_extruder()
+                and str(self.cut_tip_vars().get('pushback_extruder_only', False)).lower() == 'true')
+
+
     def cut_pushback_error(self, live=False):
         """
-        With the blade before the extruder the pushback must carry the cut fragment past the gears,
+        With the blade before the extruder the pushback must carry the cut fragment past the gears (or,
+        extruder only, down to them),
         else it blocks homing of the next filament. Returns the error message if it can't, else None
 
         Args:
@@ -692,6 +703,19 @@ class MmuController(MmuFilamentMovement):
             retracted = toolhead.toolhead_residual_filament + self.toolchange_retract
         effective_retract = float(cut_vars.get('retract_length', 0)) - retracted
         pushback = min(float(cut_vars.get('pushback_length', 0)), effective_retract)
+        if self.pushback_extruder_only():
+            # The extruder drives the fragment, its top left by the rip, until it leaves the gear nip.
+            # The clearance covers the length the gears grip and the geometry's tolerance
+            rip_length = float(cut_vars.get('rip_length', 0))
+            required = blade_pos - rip_length - tetn + CUT_PUSHBACK_CLEARANCE
+            if pushback < required:
+                return (
+                    "Cut fragment pushback %.1fmm can't clear the extruder gear nip: need >= %.1fmm "
+                    "(blade_pos %.1f - rip_length %.1f - toolhead_extruder_to_nozzle %.1f + %.1f). "
+                    "Increase both 'pushback_length' and 'retract_length' in _MMU_CUT_TIP_VARS" % (
+                        pushback, required, blade_pos, rip_length, tetn, CUT_PUSHBACK_CLEARANCE)
+                )
+            return None
         required = blade_pos - tetn + CUT_PUSHBACK_CLEARANCE
         if pushback < required:
             return (

@@ -45,6 +45,12 @@ class TestQidiPlus4Toolhead(unittest.TestCase):
         self.assertTrue(self.kconfig.is_enabled("MMU_HAS_TOOLHEAD_CUTTER"))
         self.assertEqual(self.kconfig.get("VAR_CUT_TIP_CUTTER_BEFORE_EXTRUDER"), "True")
 
+    def test_pushes_the_cut_fragment_with_the_extruder_alone(self):
+        # Stock order: the cut end of the filament never goes back through the gears
+        self.assertEqual(self.kconfig.get("VAR_CUT_TIP_PUSHBACK_EXTRUDER_ONLY"), "True")
+        self.assertIn("variable_pushback_extruder_only             : True",
+                      self.rendered["config/base/mmu_macro_vars.cfg"])
+
     def test_plus4_box_reads_pb0_as_its_motion_sensor(self):
         # The Plus4 hub has a filament motion sensor on PB0, not the Q2/Max4 buffer
         self.assertTrue(self.kconfig.is_enabled("CHOICE_QIDI_BOX_HUB_MOTION_SENSOR"))
@@ -62,6 +68,8 @@ class TestQidiPlus4Toolhead(unittest.TestCase):
         kconfig = _parse("qidi_plus4_cutter_after", dict(
             PLUS4_ON_BOX, BOOL_CUT_TIP_CUTTER_BEFORE_EXTRUDER=False))
         self.assertEqual(kconfig.get("VAR_CUT_TIP_CUTTER_BEFORE_EXTRUDER"), "False")
+        # Only a cutter before the extruder pushes the fragment with the extruder alone
+        self.assertEqual(kconfig.get("VAR_CUT_TIP_PUSHBACK_EXTRUDER_ONLY"), "False")
 
     def test_cutter_and_hall_sensor_can_be_disabled(self):
         kconfig = _parse("qidi_plus4_bare", dict(

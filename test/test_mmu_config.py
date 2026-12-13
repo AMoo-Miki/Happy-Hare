@@ -378,6 +378,7 @@ class TestConditionalMacroDefaults(unittest.TestCase):
             'VAR_CUT_TIP_BLADE_POS': '37.5',
             'VAR_CUT_TIP_CUTTER_BEFORE_EXTRUDER': 'False',
             'VAR_CUT_TIP_TENSION_LENGTH': '10.0',
+            'VAR_CUT_TIP_PUSHBACK_EXTRUDER_ONLY': 'False',
             'VAR_BLOBIFIER_PURGE_SPD': '400',
             'VAR_SERVO_CUTTER_SERVO_DURATION': '1.5',
         }

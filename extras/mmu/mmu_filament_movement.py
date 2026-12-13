@@ -3363,8 +3363,9 @@ class MmuFilamentMovement:
         else:
             self.log_debug("Cut before the extruder can't be verified (no extruder sensor, encoder or sync-feedback buffer)")
 
-        # However the cut was verified, without the gear behind it the pushback can't clear the gears
-        if extruder_only:
+        # However the cut was verified, without the gear behind it the pushback can't clear the gears.
+        # An extruder-only pushback never needs the gear
+        if extruder_only and not self.pushback_extruder_only():
             msg = "The MMU gear couldn't follow the pushback, so the cut fragment may be left in the extruder gears"
             if self.is_handling_runout:
                 # The replacement filament would otherwise be loaded straight into the fragment
@@ -3493,9 +3494,11 @@ class MmuFilamentMovement:
                     - retracted
                 )
 
-                # Before the extruder the rip extrudes the fragment, not the filament park_pos describes
+                # Before the extruder the rip, and an extruder-only pushback, extrude the fragment, not
+                # the filament park_pos describes
                 if before_extruder:
                     filament_remaining -= float(cut_vars.get('rip_length', 0))
+                    filament_remaining -= float(gcode_macro.variables.get('output_fragment_push', 0))
 
                 msg = (
                     f"After tip cutting {'before' if before_extruder else 'after'} the extruder gears, park_pos reported as "
