@@ -268,7 +268,7 @@ the log away instead of repainting it. Useful meta-commands beyond `/help`:
 | `/sensor NAME on\|off\|enable\|disable` | `on/off` drives the switch through its real button callback; `enable/disable` flips `sensor_enabled` so Happy Hare treats it as **not fitted** |
 | `/place`, `/insert`, `/remove`, `/preload`, `/exhaust` | quietly place filament, actively insert it, remove it, preload it, or run it out |
 | `/tag [UID [GATE\|UNIT]]` | present an NFC tag, addressed as `MMU_NFC` addresses one. A **gate** puts it on that gate's filament; a **unit** holds it on that unit's shared reader (`off` takes it away). Bare `/tag` lists the readers and the UIDs the fake Spoolman knows |
-| `/td1 [TD [RRGGBB]] [GATE\|SERIAL]` | hold filament measuring TD in front of a TD-1 scanner; `off` takes it away, no argument reports what each one sees. An in-path scanner reads the filament loaded past it by itself (the gate's color, a TD from how light it is); presenting overrides that until `off` |
+| `/td1 [TD [RRGGBB]] [GATE\|SERIAL]` | hold filament measuring TD in front of a TD-1 scanner; `off` takes it away, no argument reports what each one sees. An in-path scanner reads the filament loaded past it by itself (the gate's color, a TD from how light it is, each within 5% as a real measurement would be), and `MMU_TD1 READ=1` reports it; presenting overrides that until `off` |
 | `/reset` | rebuild the selected profile in the same state as a fresh simulator start |
 | `/log [N]`, `/trace 0-3` | the log file, and how much detail goes into it |
 | `/timestamp [on\|off]` | stamp MMU output with the virtual clock; **on by default** at a terminal |
@@ -598,9 +598,9 @@ make console ARGS='--profile boxturtle --script /tmp/job.txt'
 `make console` also serves the Happy Hare Console on the same local web API: open
 `http://127.0.0.1:7125/sim/console/`, or the address printed in the console banner.
 `--no-serve` disables both it and the web API. It is a repository of its own,
-[Happy-Hare-Console](https://github.com/moggieuk/Happy-Hare-Console), that the simulator only hosts. Clone it beside this checkout (so that
-`../Happy-Hare-Console/console` exists), or set `HH_CONSOLE_DIR` to the `console` folder of a
-checkout elsewhere; without it the address explains what to do. The telemetry it replays is
+[Happy-Hare-Console](https://github.com/moggieuk/Happy-Hare-Console), that the simulator only hosts. Clone it beside this checkout and build it
+(`make -C ../Happy-Hare-Console build`, which needs Node.js and makes `../Happy-Hare-Console/dist`), or set
+`HH_CONSOLE_DIR` to the built folder of a checkout elsewhere; without it the address explains what to do. The telemetry it replays is
 described in `extras/mmu/telemetry/README.md`. Tests: `make test UT=test_mmu_console_support.py`,
 plus the console, web API and telemetry suites.
 

@@ -945,7 +945,7 @@ class MmuController(MmuFilamentMovement):
             'pending_spool_id': self.pending_spool_id,
             'pending_spool_id_timeout': self.pending_spool_id_timeout, # When (reactor time) the pending is discarded, else None
             'pending_nfc_tag': self.pending_nfc_tag_status(),
-            'pending_td': self.pending_measurement['td'] if self.pending_measurement else None,
+            'pending_td1': self.pending_td1_status(),
             'tool_extrusion_multipliers': self.tool_extrusion_multipliers,
             'tool_speed_multipliers': self.tool_speed_multipliers,
             'action': self._get_action_string(),
@@ -2382,6 +2382,14 @@ class MmuController(MmuFilamentMovement):
             return None
         unit, deep_read = self.pending_tag_source
         return dict(uid=self.pending_tag[0], unit=unit, deep_read=deep_read)
+
+
+    def pending_td1_status(self):
+        """The reading an off-path TD-1 has staged, as status subscribers see it, else None."""
+        staged = self.pending_measurement
+        if staged is None:
+            return None
+        return dict(td=staged['td'], color=staged['color'], scan_time=staged['scan_time'])
 
 
     def _arm_pending_timer(self, armed=True):
@@ -4509,8 +4517,6 @@ class MmuController(MmuFilamentMovement):
                       color in previous toolhead is not the last slicer color
         """
         bypass = to_tool == TOOL_GATE_BYPASS
-        if to_tool < 0 and not bypass:
-            return 0, 0, 0
 
         fil_diameter = 1.75
         svolume = 0.
@@ -4520,7 +4526,7 @@ class MmuController(MmuFilamentMovement):
         slicer_from = bypass_tool if from_tool == TOOL_GATE_BYPASS and bypass_tool >= 0 else from_tool
         slicer_to = bypass_tool if bypass and bypass_tool >= 0 else to_tool
         slicer_purge_volumes = self.slicer_tool_map['purge_volumes']
-        if slicer_purge_volumes and 0 <= slicer_to < len(slicer_purge_volumes):
+        if slicer_purge_volumes and 0 <= slicer_to < len(slicer_purge_volumes): # The slicer's volumes are per tool
             if 0 <= slicer_from < len(slicer_purge_volumes):
                 svolume = slicer_purge_volumes[slicer_from][slicer_to]
             else:
@@ -4532,9 +4538,10 @@ class MmuController(MmuFilamentMovement):
             to_unit = self.mmu_unit()
             to_material = self.bypass_filament.get('material', '')
         else:
-            to_gate = self.ttg_map[to_tool]
+            # A gate that no tool maps to still loads its own filament
+            to_gate = self.ttg_map[to_tool] if to_tool >= 0 else self.gate_selected
             to_unit = self.mmu_unit(gate=to_gate)
-            to_material = self.gate_material[to_gate]
+            to_material = self.gate_material[to_gate] if to_gate >= 0 else ''
         remaining = to_unit.extruder_wrapper.get_status(0)['extruder_filament_remaining']
 
         # Extra volume to flush out a different material

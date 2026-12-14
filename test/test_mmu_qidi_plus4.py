@@ -261,5 +261,49 @@ class TestDoublePressCut(unittest.TestCase):
 del Plus4Case
 
 
+class TestBoxFirmwareI2cNotice(unittest.TestCase):
+    """The QIDI Box firmware can't be reflashed with mainline and has no i2c_transfer, so
+    Klipper's 'recompile and flash' notice for the Box MCU (raised by its AHT sensor) can't be
+    acted on. HH logs it instead of leaving it in the warnings every UI shows."""
+
+    def setUp(self):
+        self.hh = session('qidi_plus4')
+        self.addCleanup(self.hh.close)
+        self.hh.boot()
+        self.assertEqual(self.hh.errors, [])
+        self.unit = self.hh.mmu.mmu_unit(0)
+        self.configfile = self.hh.printer.lookup_object('configfile')
+
+    def notice(self, mcu, feature):
+        # What Klipper's configfile.deprecate_mcu_code() records (the harness's Klipper predates it)
+        self.configfile.status_warnings = self.configfile.status_warnings + [{
+            'type': 'deprecated_mcu_code', 'message': "MCU '%s' is missing '%s'" % (mcu, feature),
+            'mcu': mcu, 'feature': feature}]
+
+    def warnings(self):
+        return [(w.get('mcu'), w.get('feature')) for w in self.configfile.get_status(0)['warnings']]
+
+    def test_box_mcu_i2c_transfer_notice_is_logged_not_shown(self):
+        box_mcus = self.unit.mcu_names()
+        self.assertTrue(box_mcus)
+        for mcu in box_mcus:
+            self.notice(mcu, 'i2c_transfer')
+        self.notice('mcu', 'i2c_transfer')               # The printer's own MCU can be reflashed
+        self.notice(box_mcus[0], 'some_other_feature')   # Only the notice the Box can't act on
+
+        self.unit.hide_unfixable_firmware_notices()
+
+        self.assertEqual(self.warnings(), [('mcu', 'i2c_transfer'), (box_mcus[0], 'some_other_feature')])
+
+    def test_other_vendors_keep_the_notice(self):
+        box_mcus = self.unit.mcu_names()
+        self.notice(box_mcus[0], 'i2c_transfer')
+        self.unit.mmu_vendor = 'ERCF'
+
+        self.unit.hide_unfixable_firmware_notices()
+
+        self.assertEqual(self.warnings(), [(box_mcus[0], 'i2c_transfer')])
+
+
 if __name__ == '__main__':
     unittest.main()
