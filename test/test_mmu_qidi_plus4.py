@@ -275,9 +275,10 @@ class TestBoxFirmwareI2cNotice(unittest.TestCase):
         self.configfile = self.hh.printer.lookup_object('configfile')
 
     def notice(self, mcu, feature):
-        fake_mcu = mock.Mock()
-        fake_mcu.get_name.return_value = mcu
-        self.configfile.deprecate_mcu_code(fake_mcu, feature, msg="MCU '%s' is missing '%s'" % (mcu, feature))
+        # What Klipper's configfile.deprecate_mcu_code() records (the harness's Klipper predates it)
+        self.configfile.status_warnings = self.configfile.status_warnings + [{
+            'type': 'deprecated_mcu_code', 'message': "MCU '%s' is missing '%s'" % (mcu, feature),
+            'mcu': mcu, 'feature': feature}]
 
     def warnings(self):
         return [(w.get('mcu'), w.get('feature')) for w in self.configfile.get_status(0)['warnings']]
