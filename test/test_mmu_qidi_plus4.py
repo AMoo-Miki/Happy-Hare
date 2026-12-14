@@ -261,48 +261,51 @@ class TestDoublePressCut(unittest.TestCase):
 del Plus4Case
 
 
-class TestBoxFirmwareI2cNotice(unittest.TestCase):
-    """The QIDI Box firmware can't be reflashed with mainline and has no i2c_transfer, so
-    Klipper's 'recompile and flash' notice for the Box MCU (raised by its AHT sensor) can't be
-    acted on. HH logs it instead of leaving it in the warnings every UI shows."""
+class TestBoxFirmwareNotices(unittest.TestCase):
+    """The QIDI Box firmware can't be reflashed with mainline, so Klipper's "recompile and flash"
+    notices for the Box MCU (a missing i2c_transfer for its AHT sensor, no STEPPER_STEP_BOTH_EDGE
+    for its gears) can't be acted on. HH logs them instead of leaving them in the warnings every
+    UI shows. The test adds them from a connect handler registered after HH's, so they are only
+    there once HH's own connect has run: hiding them at klippy:ready covers any order."""
 
     def setUp(self):
         self.hh = session('qidi_plus4')
         self.addCleanup(self.hh.close)
-        self.hh.boot()
-        self.assertEqual(self.hh.errors, [])
+        self.hh.build()
         self.unit = self.hh.mmu.mmu_unit(0)
         self.configfile = self.hh.printer.lookup_object('configfile')
+        self.box_mcu = self.unit.mcu_names()[0]
+        self.hh.printer.register_event_handler('klippy:connect', self.add_notices)
 
-    def notice(self, mcu, feature):
+    def notice(self, mcu, feature, kind='deprecated_mcu_code'):
         # What Klipper's configfile.deprecate_mcu_code() records (the harness's Klipper predates it)
-        self.configfile.status_warnings = self.configfile.status_warnings + [{
-            'type': 'deprecated_mcu_code', 'message': "MCU '%s' is missing '%s'" % (mcu, feature),
-            'mcu': mcu, 'feature': feature}]
+        return {'type': kind, 'message': "MCU '%s' is missing '%s'" % (mcu, feature), 'mcu': mcu, 'feature': feature}
+
+    def add_notices(self):
+        self.configfile.status_warnings = self.configfile.status_warnings + [
+            self.notice(self.box_mcu, 'i2c_transfer'),
+            self.notice(self.box_mcu, 'STEPPER_STEP_BOTH_EDGE'),
+            self.notice('mcu', 'i2c_transfer'),                      # The printer's own MCU can be reflashed
+            self.notice(self.box_mcu, 'something', kind='other'),    # Not a firmware notice
+        ]
+
+    def test_the_main_mcu_is_never_treated_as_the_box(self):
+        self.unit.mcu_names = lambda: ['mcu']
+        self.hh.boot()
+        self.assertIn(('mcu', 'i2c_transfer'), self.warnings())
 
     def warnings(self):
         return [(w.get('mcu'), w.get('feature')) for w in self.configfile.get_status(0)['warnings']]
 
-    def test_box_mcu_i2c_transfer_notice_is_logged_not_shown(self):
-        box_mcus = self.unit.mcu_names()
-        self.assertTrue(box_mcus)
-        for mcu in box_mcus:
-            self.notice(mcu, 'i2c_transfer')
-        self.notice('mcu', 'i2c_transfer')               # The printer's own MCU can be reflashed
-        self.notice(box_mcus[0], 'some_other_feature')   # Only the notice the Box can't act on
+    def test_box_mcu_firmware_notices_are_logged_not_shown(self):
+        self.hh.boot()
+        self.assertEqual(self.hh.errors, [])
+        self.assertEqual(self.warnings(), [('mcu', 'i2c_transfer'), (self.box_mcu, 'something')])
 
-        self.unit.hide_unfixable_firmware_notices()
-
-        self.assertEqual(self.warnings(), [('mcu', 'i2c_transfer'), (box_mcus[0], 'some_other_feature')])
-
-    def test_other_vendors_keep_the_notice(self):
-        box_mcus = self.unit.mcu_names()
-        self.notice(box_mcus[0], 'i2c_transfer')
+    def test_other_vendors_keep_the_notices(self):
         self.unit.mmu_vendor = 'ERCF'
-
-        self.unit.hide_unfixable_firmware_notices()
-
-        self.assertEqual(self.warnings(), [(box_mcus[0], 'i2c_transfer')])
+        self.hh.boot()
+        self.assertEqual(len(self.warnings()), 4)
 
 
 if __name__ == '__main__':
