@@ -196,11 +196,6 @@ restart_klipper = 0
 .DEFAULT_GOAL := build
 .PRECIOUS: $(KCONFIG_CONFIG) $(KCONFIG_CONFIG)_%
 .PHONY: menuconfig install uninstall check_version diff lint spellcheck test console filament_display plot_sync venv installer_venv clean_venv build clean variables python_deps fix_links kconfig_needs_update kconfig_stamp olddefconfig kconfig_import kconfig_baseline_clean verify_pickle
-.SECONDARY: \
-	$(call backup_name,$(KLIPPER_CONFIG_HOME)/mmu) \
-	$(call backup_name,$(KLIPPER_CONFIG_HOME)/$(MOONRAKER_CONFIG_FILE)) \
-	$(call backup_name,$(KLIPPER_CONFIG_HOME)/$(PRINTER_CONFIG_FILE))
-
 
 
 #####################

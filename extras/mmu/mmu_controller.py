@@ -4526,7 +4526,7 @@ class MmuController(MmuFilamentMovement):
         slicer_from = bypass_tool if from_tool == TOOL_GATE_BYPASS and bypass_tool >= 0 else from_tool
         slicer_to = bypass_tool if bypass and bypass_tool >= 0 else to_tool
         slicer_purge_volumes = self.slicer_tool_map['purge_volumes']
-        if slicer_purge_volumes and 0 <= slicer_to < len(slicer_purge_volumes):
+        if slicer_purge_volumes and 0 <= slicer_to < len(slicer_purge_volumes): # The slicer's volumes are per tool
             if 0 <= slicer_from < len(slicer_purge_volumes):
                 svolume = slicer_purge_volumes[slicer_from][slicer_to]
             else:
