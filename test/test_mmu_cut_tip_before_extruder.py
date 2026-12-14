@@ -454,6 +454,7 @@ class TestCutPushbackExtruderOnly(BeforeExtruderCutCase):
         self.assertEqual(steps, [
             '_MMU_STEP_MOVE MOVE=-10.0 SPEED=25.0 MOTOR=gear',                    # Tension
             '_MMU_STEP_MOVE MOVE=1.0 SPEED=3.0 MOTOR=extruder ALLOW_BYPASS=1',    # Rip
+            '_MMU_STEP_MOVE MOVE=10.0 SPEED=25.0 MOTOR=gear',                     # Release the tension
             '_MMU_STEP_MOVE MOVE=15.0 SPEED=25.0 MOTOR=extruder ALLOW_BYPASS=1',  # Fragment to the gears
         ])
 
