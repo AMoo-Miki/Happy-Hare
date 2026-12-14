@@ -281,20 +281,14 @@ TD1_BOTH = BOXTURTLE_TEST.derive(
           'MMU_HAS_OFFPATH_TD1': True, 'PARAM_TD1_DEVICE': 'TD1-0099'},
     description='BoxTurtle 1.0 (4 gates) · TD-1 bowden + off-path · buffer · form tip')
 
-# One scanner per gate, with gate 2 deliberately left without one: the per-gate list has
-# to carry a placeholder for that gate so the list index stays the local gate number.
-#
-# Gate 2 keeps a serial ON PURPOSE. Switching a gate's scanner off only hides the prompt
-# and kconfig keeps the hidden value, so this is what changing your mind leaves behind -
-# the template has to render the entry blank regardless.
+# One scanner per gate, each gate's its own.
 TD1_PER_GATE = BOXTURTLE_TEST.derive(
     'td1_per_gate',
     syms={'CHOICE_SPOOLMAN_SUPPORT_PUSH': True,
           'MMU_HAS_TD1': True, 'MMU_HAS_PER_GATE_TD1': True,
-          'PARAM_TD1_DEVICE_0': 'TD1-0042', 'PARAM_TD1_DEVICE_1': 'TD1-0043',
-          'PARAM_TD1_DEVICE_GATE_2': False, 'PARAM_TD1_DEVICE_2': 'TD1-0099',
-          'PARAM_TD1_DEVICE_3': 'TD1-0042'},
-    description='BoxTurtle 1.0 (4 gates) · TD-1 per-gate, none on gate 2 · buffer · form tip')
+          'PARAM_TD1_DEVICE_0': 'TD1-0040', 'PARAM_TD1_DEVICE_1': 'TD1-0041',
+          'PARAM_TD1_DEVICE_2': 'TD1-0042', 'PARAM_TD1_DEVICE_3': 'TD1-0043'},
+    description='BoxTurtle 1.0 (4 gates) · TD-1 per-gate · buffer · form tip')
 
 # The feature switched on and nothing filled in - what you get by ticking the box in
 # menuconfig and moving on. Must render no assignment at all rather than an empty one,
@@ -305,13 +299,25 @@ TD1_UNCONFIGURED = BOXTURTLE_TEST.derive(
           'MMU_HAS_TD1': True},
     description='BoxTurtle 1.0 (4 gates) · TD-1 enabled, no scanner · buffer · form tip')
 
-# Both capture policies on, plus a non-default measurement wait.
-TD1_ADVANCED = TD1_PER_GATE.derive(
+# The awkward per-gate layout, with both capture policies on and a non-default measurement
+# wait. Gates 0 and 3 share a scanner, and gate 2 is deliberately left without one: the
+# per-gate list has to carry a placeholder for that gate so the list index stays the local
+# gate number.
+#
+# Gate 2 keeps a serial ON PURPOSE. Switching a gate's scanner off only hides the prompt
+# and kconfig keeps the hidden value, so this is what changing your mind leaves behind -
+# the template has to render the entry blank regardless.
+TD1_ADVANCED = BOXTURTLE_TEST.derive(
     'td1_advanced',
-    syms={'PARAM_TD1_CAPTURE_TIMEOUT': '8',
+    syms={'CHOICE_SPOOLMAN_SUPPORT_PUSH': True,
+          'MMU_HAS_TD1': True, 'MMU_HAS_PER_GATE_TD1': True,
+          'PARAM_TD1_DEVICE_0': 'TD1-0042', 'PARAM_TD1_DEVICE_1': 'TD1-0043',
+          'PARAM_TD1_DEVICE_GATE_2': False, 'PARAM_TD1_DEVICE_2': 'TD1-0099',
+          'PARAM_TD1_DEVICE_3': 'TD1-0042',
+          'PARAM_TD1_CAPTURE_TIMEOUT': '8',
           'PARAM_TD1_AUTO_UPDATE': True,
           'PARAM_TD1_CAPTURE_ON_LOAD': True},
-    description='BoxTurtle 1.0 (4 gates) · TD-1 per-gate, auto capture · buffer · form tip')
+    description='BoxTurtle 1.0 (4 gates) · TD-1 per-gate: 2 share, 1 none, auto · buffer · form tip')
 
 # Per-gate readers with the self-jog ratification escalation switched on for MMU_NFC_SCAN,
 # independent of neighbor eviction above (nfc_neighbor_evict_distance stays 0 here) - a
@@ -1244,7 +1250,8 @@ BOXTURTLE_MAX_GATES = BOXTURTLE.derive(
 # Profiles that `make console` can boot without extra fixture-only printer sections. This is
 # also the startup picker's source, so its list and the accepted profile objects stay one
 # thing. The buffered and dual-extruder ERCF variants below are registered for tests but are
-# deliberately absent: one is synthetic and the other needs EXTRA_EXTRUDER_STUB.
+# deliberately absent: one is synthetic and the other needs EXTRA_EXTRUDER_STUB. So is the
+# TD-1 profile with no scanner, which runs as a plain BoxTurtle.
 CONSOLE_PROFILES = (ERCF_VVD, ERCF_QUATTROBOX, BOXTURTLE2_ERCF, ERCF_MMU_CUTTER, BOXTURTLE, TRADRACK, TRADRACK_ENCODER, THREE_MS, CHAMELEON, HTLF, PICO_MMU, MMX, KMS, NIGHT_OWL, QIDI, QIDI_BLOBIFIER, QIDI_PLUS4,
                     QUATTROBOX_V2, EMU, EMU_EBB, EMU_EMB_C, ENCODER,
                     NFC_SINGLE, NFC_PER_GATE, NFC_PER_GATE_SPARSE, NFC_NEIGHBOR_CHECK,
@@ -1253,11 +1260,12 @@ CONSOLE_PROFILES = (ERCF_VVD, ERCF_QUATTROBOX, BOXTURTLE2_ERCF, ERCF_MMU_CUTTER,
                     NFC_PN532_UART, NFC_PN532_UART_PER_GATE,
                     NFC_PN532_SPI, NFC_PN532_SPI_PER_GATE,
                     NFC_SPOOLMAN, NFC_SPOOLMAN_SHARED,
-                    TD1_SHARED, TD1_PER_GATE, TD1_ADVANCED, TD1_UNCONFIGURED,
+                    TD1_SHARED, TD1_PER_GATE, TD1_ADVANCED,
                     TD1_OFFPATH, TD1_BOTH)
 
 PROFILES = {p.name: p for p in CONSOLE_PROFILES +
             (BOXTURTLE_TEST, ERCF_VVD_BUFFERS, ERCF_VVD_DUAL_EXTRUDER, ENCODER_SHARED, ENCODER_ANALOG,
+             TD1_UNCONFIGURED,
              TRADRACK_MAX_GATES, BOXTURTLE_MAX_GATES)}
 
 
