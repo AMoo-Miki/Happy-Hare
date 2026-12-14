@@ -739,8 +739,8 @@ class MmuUnit:
         The QIDI Box runs QIDI's own Klipper firmware, which can't be replaced with mainline, so
         Klipper's "recompile and flash" notices for its MCU (no i2c_transfer for the AHT sensor,
         no STEPPER_STEP_BOTH_EDGE for the gears) can't be acted on. Log them instead of leaving them
-        in the warnings the UIs show. At klippy:ready because the MCUs record them in their own
-        klippy:connect handlers, which can run after this unit's
+        in the warnings the UIs show. Never for the printer's main 'mcu', which can be reflashed
+        even if a gear is wired to it. Run at klippy:ready, once every MCU has connected
         """
         if self.mmu_vendor != VENDOR_QIDI:
             return
@@ -748,13 +748,15 @@ class MmuUnit:
         warnings = getattr(configfile, 'status_warnings', None)
         if not isinstance(warnings, list):
             return
-        mcus = self.mcu_names()
+        mcus = [name for name in self.mcu_names() if name != 'mcu']
         keep = []
         for w in warnings:
             if w.get('type') == 'deprecated_mcu_code' and w.get('mcu') in mcus:
                 logging.info("MMU: QIDI Box firmware can't be reflashed, not showing: %s" % w.get('message'))
             else:
                 keep.append(w)
+        logging.info("MMU: QIDI unit %s on MCU(s) %s: %d firmware notice(s) not shown"
+                     % (self.name, ", ".join(mcus) or "none found", len(warnings) - len(keep)))
         if len(keep) != len(warnings):
             configfile.status_warnings = keep
 

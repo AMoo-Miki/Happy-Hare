@@ -265,8 +265,8 @@ class TestBoxFirmwareNotices(unittest.TestCase):
     """The QIDI Box firmware can't be reflashed with mainline, so Klipper's "recompile and flash"
     notices for the Box MCU (a missing i2c_transfer for its AHT sensor, no STEPPER_STEP_BOTH_EDGE
     for its gears) can't be acted on. HH logs them instead of leaving them in the warnings every
-    UI shows. The MCUs record them in their own klippy:connect handlers, which can run after
-    HH's, so the test adds them from a connect handler registered after HH's."""
+    UI shows. The test adds them from a connect handler registered after HH's, so they are only
+    there once HH's own connect has run: hiding them at klippy:ready covers any order."""
 
     def setUp(self):
         self.hh = session('qidi_plus4')
@@ -288,6 +288,11 @@ class TestBoxFirmwareNotices(unittest.TestCase):
             self.notice('mcu', 'i2c_transfer'),                      # The printer's own MCU can be reflashed
             self.notice(self.box_mcu, 'something', kind='other'),    # Not a firmware notice
         ]
+
+    def test_the_main_mcu_is_never_treated_as_the_box(self):
+        self.unit.mcu_names = lambda: ['mcu']
+        self.hh.boot()
+        self.assertIn(('mcu', 'i2c_transfer'), self.warnings())
 
     def warnings(self):
         return [(w.get('mcu'), w.get('feature')) for w in self.configfile.get_status(0)['warnings']]
