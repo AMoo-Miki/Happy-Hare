@@ -702,6 +702,7 @@ class MmuUnit:
 
     def handle_connect(self):
         self.mmu = self.mmu_machine.mmu_controller # Master MMU controller
+        self.hide_unfixable_firmware_notices()
 
         # Each drive resolved its own tmc chip and default current at connect. Report per gate:
         # a single-gear unit shares one drive across all of them, so every gate is covered
@@ -721,6 +722,39 @@ class MmuUnit:
                 % (self.name, ", ".join(map(str, gates_without_tmc)))
             )
 
+
+    def mcu_names(self):
+        """Names of the MCUs driving this unit's gear steppers"""
+        names = []
+        for gear_name in dict.fromkeys(self.mmu_gear_names):
+            stepper = self.printer.lookup_object('mmu_stepper %s' % gear_name, None)
+            for s in stepper.get_steppers() if stepper else []:
+                name = s.get_mcu().get_name()
+                if name not in names:
+                    names.append(name)
+        return names
+
+    def hide_unfixable_firmware_notices(self):
+        """
+        The QIDI Box runs QIDI's own Klipper firmware, which can't be replaced with mainline and has
+        no i2c_transfer, so Klipper's "recompile and flash" notice for its MCU (raised by the Box's
+        AHT sensor) can't be acted on. Log it instead of leaving it in the warnings the UIs show
+        """
+        if self.mmu_vendor != VENDOR_QIDI:
+            return
+        configfile = self.printer.lookup_object('configfile')
+        warnings = getattr(configfile, 'status_warnings', None)
+        if not isinstance(warnings, list):
+            return
+        mcus = self.mcu_names()
+        keep = []
+        for w in warnings:
+            if w.get('type') == 'deprecated_mcu_code' and w.get('feature') == 'i2c_transfer' and w.get('mcu') in mcus:
+                logging.info("MMU: QIDI Box firmware can't be reflashed, not showing: %s" % w.get('message'))
+            else:
+                keep.append(w)
+        if len(keep) != len(warnings):
+            configfile.status_warnings = keep
 
     def _handle_unit_selected(self, unit_index, prev_unit_index):
         """
