@@ -697,12 +697,12 @@ class MmuUnit:
 
         # Event handlers
         self.printer.register_event_handler('klippy:connect', self.handle_connect)
+        self.printer.register_event_handler('klippy:ready', self.hide_unfixable_firmware_notices)
         self.printer.register_event_handler("mmu:unit_selected", self._handle_unit_selected)
 
 
     def handle_connect(self):
         self.mmu = self.mmu_machine.mmu_controller # Master MMU controller
-        self.hide_unfixable_firmware_notices()
 
         # Each drive resolved its own tmc chip and default current at connect. Report per gate:
         # a single-gear unit shares one drive across all of them, so every gate is covered
@@ -736,9 +736,11 @@ class MmuUnit:
 
     def hide_unfixable_firmware_notices(self):
         """
-        The QIDI Box runs QIDI's own Klipper firmware, which can't be replaced with mainline and has
-        no i2c_transfer, so Klipper's "recompile and flash" notice for its MCU (raised by the Box's
-        AHT sensor) can't be acted on. Log it instead of leaving it in the warnings the UIs show
+        The QIDI Box runs QIDI's own Klipper firmware, which can't be replaced with mainline, so
+        Klipper's "recompile and flash" notices for its MCU (no i2c_transfer for the AHT sensor,
+        no STEPPER_STEP_BOTH_EDGE for the gears) can't be acted on. Log them instead of leaving them
+        in the warnings the UIs show. At klippy:ready because the MCUs record them in their own
+        klippy:connect handlers, which can run after this unit's
         """
         if self.mmu_vendor != VENDOR_QIDI:
             return
@@ -749,7 +751,7 @@ class MmuUnit:
         mcus = self.mcu_names()
         keep = []
         for w in warnings:
-            if w.get('type') == 'deprecated_mcu_code' and w.get('feature') == 'i2c_transfer' and w.get('mcu') in mcus:
+            if w.get('type') == 'deprecated_mcu_code' and w.get('mcu') in mcus:
                 logging.info("MMU: QIDI Box firmware can't be reflashed, not showing: %s" % w.get('message'))
             else:
                 keep.append(w)
