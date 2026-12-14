@@ -454,8 +454,8 @@ class TestCutPushbackExtruderOnly(BeforeExtruderCutCase):
         self.assertEqual(steps, [
             '_MMU_STEP_MOVE MOVE=-10.0 SPEED=25.0 MOTOR=gear',                    # Tension
             '_MMU_STEP_MOVE MOVE=1.0 SPEED=3.0 MOTOR=extruder ALLOW_BYPASS=1',    # Rip
-            '_MMU_STEP_MOVE MOVE=10.0 SPEED=25.0 MOTOR=gear',                     # Release the tension
             '_MMU_STEP_MOVE MOVE=15.0 SPEED=25.0 MOTOR=extruder ALLOW_BYPASS=1',  # Fragment to the gears
+            '_MMU_STEP_MOVE MOVE=10.0 SPEED=25.0 MOTOR=gear',                     # Then release the tension
         ])
 
     def test_unload_records_the_whole_fragment(self):
@@ -488,6 +488,18 @@ class TestCutPushbackExtruderOnly(BeforeExtruderCutCase):
         self.addCleanup(setattr, self.mmu, 'is_handling_runout', False)
         self.hh.run_gcode('MMU_UNLOAD EXTRUDER_ONLY=1')
         self.assertEqual(self.hh.errors, [])
+
+
+class TestCutPushbackExtruderOnlyNoTension(TestCutPushbackExtruderOnly):
+    # The Plus 4 holds no tension for the cut: nothing to take up or release
+    EXTRA_SYMS = {'BOOL_CUT_TIP_PUSHBACK_EXTRUDER_ONLY': True, 'VAR_CUT_TIP_TENSION_LENGTH': 0.0}
+
+    def test_fragment_is_pushed_by_the_extruder_alone(self):
+        steps = [line for line in self.cut_lines(self.unload()) if line.startswith('_MMU_STEP_MOVE')]
+        self.assertEqual(steps, [
+            '_MMU_STEP_MOVE MOVE=1.0 SPEED=3.0 MOTOR=extruder ALLOW_BYPASS=1',    # Rip
+            '_MMU_STEP_MOVE MOVE=15.0 SPEED=25.0 MOTOR=extruder ALLOW_BYPASS=1',  # Fragment to the gears
+        ])
 
 
 class TestCutPushbackExtruderOnlyTooShort(BeforeExtruderCutCase):
