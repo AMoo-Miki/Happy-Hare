@@ -88,6 +88,35 @@ class MaterialPurgeTestCase(unittest.TestCase):
         self.assertEqual(seen, ['ff0000'])
         self.assertEqual(wrapper.filament_remaining_color, '00ff00')
 
+    def test_purge_reports_the_cut_fragment_it_was_sized_for(self):
+        # The load takes up the fragment before the purge runs, so what the purge reports must
+        # come from the volume calculation, not from the extruder's (now cleared) record
+        self.hh.run_gcode('MMU_CHANGE_TOOL TOOL=0')
+        mmu = self.hh.mmu
+        wrapper = mmu.mmu_unit().extruder_wrapper
+        residual = mmu.mmu_unit().toolhead_wrapper.p.toolhead_residual_filament
+        calc = mmu._calc_purge_volume
+
+        def calc_after_a_cut(*args, **kwargs):
+            wrapper.set_filament_cut_fragment(62.) # As a cut during this toolchange's unload leaves it
+            return calc(*args, **kwargs)
+        mmu._calc_purge_volume = calc_after_a_cut
+        effects = self.hh.printer.harness_macro_effects
+        purge_macro = mmu.p.purge_macro
+        original = effects.get(purge_macro)
+        seen = []
+
+        def effect(m, gcmd):
+            status = mmu.get_status(0)
+            seen.append((wrapper.filament_cut_fragment, status['toolchange_purge_remaining']))
+            if original is not None:
+                original(m, gcmd)
+        effects[purge_macro] = effect
+        self.hh.run_gcode('MMU_CHANGE_TOOL TOOL=1')
+        self.assertEqual(self.hh.errors, [])
+        self.assertEqual(seen, [(0., 62. + residual)])
+        self.assertEqual(mmu.get_status(0)['toolchange_purge_remaining'], 0.)
+
     def test_material_change_adds_extra_volume(self):
         self.assertEqual(self.material_volume_during_purge('ABS', 'PLA'), [150.0])
 

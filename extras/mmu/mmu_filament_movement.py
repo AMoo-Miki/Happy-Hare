@@ -3583,7 +3583,7 @@ class MmuFilamentMovement:
                 msg = (
                     f"Suggested purge volume of {self.toolchange_purge_volume:.1f}mm{UI_CUBE} calculated from:\n"
                     f"- toolhead_residual_filament: {u.toolhead_wrapper.p.toolhead_residual_filament:.1f}mm\n"
-                    f"- filament_cut_fragment (previous cut): {u.extruder_wrapper.filament_cut_fragment:.1f}mm\n"
+                    f"- filament_cut_fragment (previous cut): {max(self._purge_remaining - u.toolhead_wrapper.p.toolhead_residual_filament, 0.):.1f}mm\n"
                 )
                 toolchange_volume_str = f"{self._slicer_purge_volume:.1f}mm{UI_CUBE}"
                 msg += (

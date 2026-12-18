@@ -91,4 +91,5 @@ class MmuTestPurgeCommand(BaseCommand):
 
         finally:
             mmu.toolchange_purge_volume = mmu._slicer_purge_volume = mmu._material_purge_volume = 0.
+            mmu._purge_remaining = 0.
             mmu._last_tool, mmu._next_tool = _last_tool, _next_tool  # Restore real values
