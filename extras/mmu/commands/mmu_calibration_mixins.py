@@ -204,10 +204,12 @@ class CalibrationMixin:
             mmu_unit.p.extruder_homing_endstop = orig_endstop
 
 
-    def _calibrate_encoder(self, length, repeats, min_speed, max_speed, accel, save=True):
+    def _calibrate_encoder(self, length, repeats, min_speed, max_speed, accel, save=True, stop_sensor=None):
         """
         Start: filament at start of bowden just past the encoder
         End: filament in the same spot in bowden
+        Returns why it stopped if a forward move reached stop_sensor or ended short (filament back where
+        it started) or a run saw no counts (filament position unknown); otherwise None
         """
         mmu = self.mmu
         mmu.check_gate_load_allowed() # slicer_bypass_tool: gate filament down the shared path
@@ -228,7 +230,19 @@ class CalibrationMixin:
 
                 # Move forward
                 mmu.initialize_filament_position(dwell=True)
-                mmu.move_filament(None, length, speed=test_speed, accel=accel, wait=True)
+                if stop_sensor:
+                    # Stops where the sensor triggers, so the back-off is only as far as the filament went
+                    actual, homed, _, _ = mmu.move_filament(None, length, speed=test_speed, accel=accel, wait=True, homing_move=1, endstop_name=stop_sensor)
+                    # A homing move that ends short for any other reason (e.g. a homing error) would put
+                    # the counts of a partial move against the full length
+                    if homed or abs(actual - length) > 1.:
+                        mmu.move_filament("Backing off", -actual, speed=test_speed, accel=accel, wait=True)
+                        mean = None # Filament is back where it started, so its position is still known
+                        if homed:
+                            return "filament reached the %s sensor after %.1fmm. The bowden is shorter than calibrated: recalibrate it or use a smaller LENGTH" % (stop_sensor, actual)
+                        return "the move ended after %.1fmm of %.1fmm" % (actual, length)
+                else:
+                    mmu.move_filament(None, length, speed=test_speed, accel=accel, wait=True)
                 pos_counts = mmu.get_encoder_counts(dwell=True)
                 pos_values.append(pos_counts)
                 mmu.log_always("%s+ counts: %d" % (UI_SPACE*2, pos_counts))
@@ -240,7 +254,10 @@ class CalibrationMixin:
                 neg_values.append(neg_counts)
                 mmu.log_always("%s- counts: %d" % (UI_SPACE*2, neg_counts))
 
-                if pos_counts == 0 or neg_counts == 0: break
+                if pos_counts == 0 or neg_counts == 0:
+                    # A run without counts would pull the mean down and give a wrong resolution. Its moves
+                    # weren't seen, so where the filament is isn't known either (the finally marks it so)
+                    return "no counts measured in run #%d, so nothing was saved and the filament position is unknown. Check the filament is gripped and the encoder works, then MMU_RECOVER" % (x + 1)
 
                 test_speed += speed_incr
 
