@@ -717,6 +717,83 @@ class TestNegativeGateEndstopToEncoder(unittest.TestCase):
         self.assertEqual(mmu.get_encoder_dead_space(), 0.0)
         self.assertEqual(mmu.get_encoder_dead_space(park=-30.0), 20.0)
 
+class TestCalibrateEncoderFindsFilament(unittest.TestCase):
+    """
+    MMU_CALIBRATE_ENCODER fed a fixed 60mm to reach the encoder. On a QIDI Box the filament
+    parks 80mm back from the shared exit, which is 10mm before the encoder, so calibrating
+    from a parked gate always failed with "Filament not detected in encoder". It now feeds in
+    encoder steps until the encoder counts, but only as far as the encoder can be from the
+    park: if the PTFE has come off, the filament must not keep feeding into the air.
+    """
+
+    def setUp(self):
+        self.hh = session('qidi_plus4')
+        self.addCleanup(self.hh.close)
+        self.hh.boot()
+        self.hh.calibrate()
+        self.unit = self.hh.mmu.mmu_unit(0)
+        self.hh.place_filament(0, position=TIP_AT_GATE)
+        self.hh.run_gcode('MMU_PRELOAD GATE=0')
+        self.hh.run_gcode('MMU_SELECT GATE=0')
+        self.assertEqual(self.hh.errors, [])
+
+    def tip(self):
+        return self.hh.filament().tip[0]
+
+    def search_limit(self):
+        p = self.unit.p
+        return max(0., p.gate_endstop_to_encoder - p.gate_parking_distance) + p.encoder_move_step_size
+
+    def test_the_park_is_out_of_reach_of_the_old_fixed_advance(self):
+        """A guard: the bug needs the encoder further from the park than 60mm."""
+        self.assertGreater(self.search_limit() - self.unit.p.encoder_move_step_size, 60.)
+
+    def test_calibrates_from_a_parked_gate_and_parks_again(self):
+        parked = self.tip()
+        self.hh.run_gcode('MMU_CALIBRATE_ENCODER LENGTH=100 REPEATS=1 SAVE=0')
+        self.assertEqual(self.hh.errors, [])
+        self.assertAlmostEqual(self.tip(), parked, delta=1.)
+
+    def test_filament_already_through_the_encoder_moves_little(self):
+        self.hh.place_filament(0, position=self.hh.filament().layout['mmu_encoder'] + 50.)
+        start = self.tip()
+        forward = []
+        real = self.hh.mmu.move_filament
+
+        def spy(trace_str, dist, *args, **kwargs):
+            if trace_str is not None and dist > 0:
+                forward.append(dist)
+            return real(trace_str, dist, *args, **kwargs)
+
+        self.hh.mmu.move_filament = spy
+        try:
+            self.hh.run_gcode('MMU_CALIBRATE_ENCODER LENGTH=100 REPEATS=1 SAVE=0')
+        finally:
+            del self.hh.mmu.move_filament
+        self.assertEqual(self.hh.errors, [])
+        self.assertLessEqual(sum(forward), 2 * self.unit.p.encoder_move_step_size)
+        self.assertAlmostEqual(self.tip(), start, delta=1.)
+
+    def test_a_detached_tube_stops_at_the_limit_and_retracts(self):
+        """The encoder never counts (filament feeding into the air): bounded feed, then pulled back."""
+        parked = self.tip()
+        moves = []
+        real = self.hh.mmu.move_filament
+
+        def blind(trace_str, dist, *args, **kwargs):
+            actual, homed, _, _ = real(trace_str, dist, *args, **kwargs)
+            moves.append(dist)
+            return actual, homed, 0., actual
+
+        self.hh.mmu.move_filament = blind
+        try:
+            self.hh.run_gcode('MMU_CALIBRATE_ENCODER LENGTH=100 REPEATS=1 SAVE=0')
+        finally:
+            del self.hh.mmu.move_filament
+        self.assertTrue(any('Filament not detected in encoder' in e for e in self.hh.errors), self.hh.errors)
+        self.assertLessEqual(sum(d for d in moves if d > 0), self.search_limit() + 0.01)
+        self.assertAlmostEqual(self.tip(), parked, delta=1.)
+
 
 if __name__ == '__main__':
     unittest.main()
