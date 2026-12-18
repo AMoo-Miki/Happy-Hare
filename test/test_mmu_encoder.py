@@ -50,6 +50,7 @@ GATE_EMPTY = 0
 GATE_AVAILABLE = 1
 GATE_AVAILABLE_FROM_BUFFER = 2
 FILAMENT_POS_IN_BOWDEN = 3
+FILAMENT_POS_UNKNOWN = -1
 
 ENCODER_PIN = 'unit0:PA6'
 ENCODER_AT = 20.0               # filament.DEFAULT_LAYOUT['mmu_encoder']
@@ -853,6 +854,14 @@ class TestCalibrateEncoderFindsFilament(unittest.TestCase):
         self.assertIn("Calibrating over %.1fmm, not 5000.0mm" % room, '\n'.join(self.hh.console[n:]))
         self.assertAlmostEqual(max(d for d in dists if d > 0), room, delta=0.01)
 
+    def test_the_cap_stays_short_of_an_entry_sensor_it_does_not_home_on(self):
+        """The bowden length is to the gears: with the entry sensor fitted, the cap must end before it."""
+        self.hh.run_gcode('MMU_TEST_CONFIG extruder_homing_endstop=none')
+        self.assertEqual(self.unit.p.extruder_homing_endstop, 'none')
+        _, tips = self.run_spied('MMU_CALIBRATE_ENCODER LENGTH=5000 REPEATS=1 SAVE=0')
+        self.assertEqual(self.hh.errors, [])
+        self.assertLess(max(tips), self.hh.filament().layout['extruder'])
+
     def test_too_little_bowden_is_refused(self):
         parked = self.tip()
         self.unit.calibrator.update_bowden_length(100.)
@@ -878,8 +887,8 @@ class TestCalibrateEncoderFindsFilament(unittest.TestCase):
         self.assertTrue(any('sensor sees filament' in e for e in self.hh.errors), self.hh.errors)
 
     def test_the_park_check_slack(self):
-        """A tip a little off its park is accepted either way; one 40mm ahead is refused."""
-        for offset, ok in ((-25., True), (10., True), (40., False)):
+        """A tip a little off its park is accepted either way (up to two steps); one 40mm ahead is refused."""
+        for offset, ok in ((-25., True), (10., True), (20., True), (40., False)):
             with self.subTest(offset=offset):
                 e = len(self.hh.errors)
                 self.hh.place_filament(0, position=self.encoder_at() - self.dead_space() + offset)
@@ -893,46 +902,82 @@ class TestCalibrateEncoderFindsFilament(unittest.TestCase):
 
     def test_a_move_that_ends_short_saves_nothing(self):
         """A homing move cut short (e.g. a homing error) must not have its counts set against the full length."""
-        parked = self.tip()
-        resolution = self.unit.encoder.get_resolution()
-        real = self.hh.mmu.move_filament
+        for short_by in (50., 2.):
+            with self.subTest(short_by=short_by):
+                e = len(self.hh.errors)
+                parked = self.tip()
+                resolution = self.unit.encoder.get_resolution()
+                real = self.hh.mmu.move_filament
 
-        def short(trace_str, dist, *args, **kwargs):
-            if trace_str is None and kwargs.get('homing_move'):
-                actual, _, measured, delta = real(trace_str, dist / 2, *args, **kwargs)
-                return actual, False, measured, delta
-            return real(trace_str, dist, *args, **kwargs)
+                def short(trace_str, dist, *args, **kwargs):
+                    if trace_str is None and kwargs.get('homing_move'):
+                        actual, _, measured, delta = real(trace_str, dist - short_by, *args, **kwargs)
+                        return actual, False, measured, delta
+                    return real(trace_str, dist, *args, **kwargs)
 
-        self.hh.mmu.move_filament = short
-        try:
-            self.hh.run_gcode('MMU_CALIBRATE_ENCODER LENGTH=100 REPEATS=1 SAVE=1')
-        finally:
-            del self.hh.mmu.move_filament
-        self.assertTrue(any('ended after 50.0mm of 100.0mm' in e for e in self.hh.errors), self.hh.errors)
-        self.assertEqual(self.unit.encoder.get_resolution(), resolution)
-        self.assertAlmostEqual(self.tip(), parked, delta=1.)
+                self.hh.mmu.move_filament = short
+                try:
+                    self.hh.run_gcode('MMU_CALIBRATE_ENCODER LENGTH=100 REPEATS=1 SAVE=1')
+                finally:
+                    del self.hh.mmu.move_filament
+                self.assertTrue(any('ended after %.1fmm of 100.0mm' % (100. - short_by) in err for err in self.hh.errors[e:]), self.hh.errors)
+                self.assertEqual(self.unit.encoder.get_resolution(), resolution)
+                self.assertAlmostEqual(self.tip(), parked, delta=1.)
+                self.assertEqual(self.hh.mmu.filament_pos, FILAMENT_POS_UNLOADED)
 
     def test_a_run_without_counts_saves_nothing(self):
-        resolution = self.unit.encoder.get_resolution()
-        n = len(self.hh.console)
-        real = self.hh.mmu.move_filament
-        calls = []
+        """Either direction without counts: nothing saved, an error, and the position marked unknown."""
+        for blind in ('forward', 'back'):
+            with self.subTest(blind=blind):
+                e = len(self.hh.errors)
+                self.hh.mmu.set_filament_pos_state(FILAMENT_POS_UNLOADED)
+                resolution = self.unit.encoder.get_resolution()
+                real = self.hh.mmu.move_filament
+                calls = []
 
-        def blind_later(trace_str, dist, *args, **kwargs):
-            actual, homed, measured, delta = real(trace_str, dist, *args, **kwargs)
-            if trace_str is None:
-                calls.append(dist)
-                if len(calls) > 2:
-                    self.hh.mmu.mmu_unit(0).encoder.reset_counts()
-            return actual, homed, measured, delta
+                def blind_later(trace_str, dist, *args, **kwargs):
+                    actual, homed, measured, delta = real(trace_str, dist, *args, **kwargs)
+                    if trace_str is None:
+                        calls.append(dist)
+                        # Run #2's forward move is the third measured move, its back move the fourth
+                        if len(calls) == (3 if blind == 'forward' else 4):
+                            self.hh.mmu.mmu_unit(0).encoder.reset_counts()
+                    return actual, homed, measured, delta
 
-        self.hh.mmu.move_filament = blind_later
+                self.hh.mmu.move_filament = blind_later
+                try:
+                    self.hh.run_gcode('MMU_CALIBRATE_ENCODER LENGTH=100 REPEATS=2 SAVE=1')
+                finally:
+                    del self.hh.mmu.move_filament
+                self.assertTrue(any('no counts measured in run #2' in err for err in self.hh.errors[e:]), self.hh.errors)
+                self.assertEqual(self.unit.encoder.get_resolution(), resolution)
+                self.assertEqual(self.hh.mmu.filament_pos, FILAMENT_POS_UNKNOWN)
+
+    def test_refuses_when_the_toolhead_sensor_sees_filament(self):
+        real = self.hh.mmu.sensor_manager.check_sensor
+        self.hh.mmu.sensor_manager.check_sensor = lambda name: True if name == 'toolhead' else real(name)
         try:
-            self.hh.run_gcode('MMU_CALIBRATE_ENCODER LENGTH=100 REPEATS=2 SAVE=1')
+            dists, _ = self.run_spied()
         finally:
-            del self.hh.mmu.move_filament
-        self.assertIn('No counts measured in run #2', '\n'.join(self.hh.console[n:]))
-        self.assertEqual(self.unit.encoder.get_resolution(), resolution)
+            del self.hh.mmu.sensor_manager.check_sensor
+        self.assertEqual(dists, [])
+        self.assertTrue(any('toolhead sensor sees filament' in e for e in self.hh.errors), self.hh.errors)
+
+    def test_needs_two_steps_of_room(self):
+        p = self.unit.p
+        step = p.encoder_move_step_size
+        buffer = p.bowden_load_homing_buffer + self.unit.toolhead_wrapper.p.toolhead_entry_to_extruder
+        advance = self.dead_space() + 2 * step     # where the search and seat leave the tip from this park
+        for room, ok in ((2 * step - 1., False), (2 * step + 1., True)):
+            with self.subTest(room=room):
+                e = len(self.hh.errors)
+                self.hh.mmu.set_filament_pos_state(FILAMENT_POS_UNLOADED)
+                self.unit.calibrator.update_bowden_length(room + p.gate_parking_distance + buffer + advance)
+                self.run_spied('MMU_CALIBRATE_ENCODER LENGTH=10 REPEATS=1 SAVE=0')
+                if ok:
+                    self.assertEqual(self.hh.errors[e:], [])
+                else:
+                    self.assertTrue(any('too little to calibrate over' in err for err in self.hh.errors[e:]), self.hh.errors)
 
     def test_a_bowden_shorter_than_calibrated_stops_at_the_extruder_sensor(self):
         parked = self.tip()
