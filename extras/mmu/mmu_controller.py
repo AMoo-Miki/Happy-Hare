@@ -57,6 +57,7 @@ class MmuController(MmuFilamentMovement):
         self.toolchange_purge_volume = 0.       # During toolchange, the total calculated purge volume
         self._slicer_purge_volume = 0.          # During toolchange, the slicer contributed part of purge volume
         self._material_purge_volume = 0.        # During toolchange, the material change contributed part of purge volume
+        self._purge_remaining = 0.              # During toolchange, filament left in the hotend (cut fragment + residual) the purge volume covers
         self._standalone_sync = False           # Used to indicate synced extruder intention whilst out of print
         self.klipper_idle_timeout = None        # Printer's own [idle_timeout], captured on connect
         self.homing = None                      # Active homing target for status subscribers
@@ -929,6 +930,7 @@ class MmuController(MmuFilamentMovement):
             'slicer_purge': self.slicer_purge,
             'toolchange_purge_volume': self.toolchange_purge_volume,
             'toolchange_material_purge_volume': self._material_purge_volume,
+            'toolchange_purge_remaining': self._purge_remaining,
             'purge_change_min_volume': self.p.purge_change_min_volume,
             'last_toolchange': self._last_toolchange,
             'operation': self.saved_toolhead_operation,
@@ -4034,7 +4036,7 @@ class MmuController(MmuFilamentMovement):
             target_temp = self._gate_temperature(self.gate_selected)
         flush_temp = max([t for t in (target_temp, old_temp, self.bypass_slicer_temp()) if t])
         saved_paused_temp = self.psm.paused_extruder_temp
-        saved_volumes = (self.toolchange_purge_volume, self._slicer_purge_volume, self._material_purge_volume)
+        saved_volumes = (self.toolchange_purge_volume, self._slicer_purge_volume, self._material_purge_volume, self._purge_remaining)
         if paused:
             self.psm.paused_extruder_temp = flush_temp # Pause-time heating uses it
         else:
@@ -4046,7 +4048,7 @@ class MmuController(MmuFilamentMovement):
                 extruder = self.printer.lookup_object(self.mmu_unit().extruder_name(), None)
                 area = getattr(extruder, 'filament_area', None) or math.pi * (1.75 / 2) ** 2 # The configured filament diameter
                 self.toolchange_purge_volume = length * area
-                self._slicer_purge_volume = self._material_purge_volume = 0.
+                self._slicer_purge_volume = self._material_purge_volume = self._purge_remaining = 0.
                 self.purge_standalone(extruder_only=True)
             else:
                 with self.wrap_action(ACTION_PURGING):
@@ -4054,7 +4056,7 @@ class MmuController(MmuFilamentMovement):
                     self.reset_sync_gear_to_extruder(False, force_grip=True)
                     self.move_filament("Flushing bypass filament", length, motor="extruder", wait=True)
         finally:
-            self.toolchange_purge_volume, self._slicer_purge_volume, self._material_purge_volume = saved_volumes
+            self.toolchange_purge_volume, self._slicer_purge_volume, self._material_purge_volume, self._purge_remaining = saved_volumes
             if paused:
                 self.psm.paused_extruder_temp = saved_paused_temp
             else:
@@ -4470,6 +4472,7 @@ class MmuController(MmuFilamentMovement):
 
         finally:
             self.toolchange_purge_volume = self._slicer_purge_volume = self._material_purge_volume = 0.
+            self._purge_remaining = 0.
 
 
     def _select_and_load_bypass(self, purge=None):
@@ -4485,6 +4488,7 @@ class MmuController(MmuFilamentMovement):
             raise
         finally:
             self.toolchange_purge_volume = self._slicer_purge_volume = self._material_purge_volume = 0.
+            self._purge_remaining = 0.
 
 
     def _unload_bypass(self, form_tip=None):
@@ -4543,6 +4547,7 @@ class MmuController(MmuFilamentMovement):
             to_unit = self.mmu_unit(gate=to_gate)
             to_material = self.gate_material[to_gate] if to_gate >= 0 else ''
         remaining = to_unit.extruder_wrapper.get_status(0)['extruder_filament_remaining']
+        self._purge_remaining = remaining # The load takes up the fragment before the purge reports it
 
         # Extra volume to flush out a different material
         if from_material is None:
