@@ -208,8 +208,8 @@ class CalibrationMixin:
         """
         Start: filament at start of bowden just past the encoder
         End: filament in the same spot in bowden
-        Returns why it stopped, with the filament back where it started, if a forward move reached
-        stop_sensor or ended short; otherwise None
+        Returns why it stopped if a forward move reached stop_sensor or ended short (filament back where
+        it started) or a run saw no counts (filament position unknown); otherwise None
         """
         mmu = self.mmu
         mmu.check_gate_load_allowed() # slicer_bypass_tool: gate filament down the shared path
@@ -255,9 +255,9 @@ class CalibrationMixin:
                 mmu.log_always("%s- counts: %d" % (UI_SPACE*2, neg_counts))
 
                 if pos_counts == 0 or neg_counts == 0:
-                    # A run without counts would pull the mean down and give a wrong resolution
-                    mmu.log_always("No counts measured in run #%d. Ensure a tool was selected with filament gripped before running calibration and that your encoder is working properly" % (x + 1))
-                    return
+                    # A run without counts would pull the mean down and give a wrong resolution. Its moves
+                    # weren't seen, so where the filament is isn't known either (the finally marks it so)
+                    return "no counts measured in run #%d, so nothing was saved and the filament position is unknown. Check the filament is gripped and the encoder works, then MMU_RECOVER" % (x + 1)
 
                 test_speed += speed_incr
 

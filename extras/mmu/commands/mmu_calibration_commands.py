@@ -232,8 +232,10 @@ class MmuCalibrateEncoderCommand(CalibrationMixin, BaseCommand):
                     # The early check above lets a tip through up to two steps ahead of the park, which the
                     # homing buffer and the entry sensor (if fitted) cover
                     if bowden_length > 0:
+                        # The bowden length is to the extruder gears, so stay the homing buffer short of
+                        # the entry sensor when one is fitted, else short of the gears
                         buffer = mmu_unit.p.bowden_load_homing_buffer
-                        if mmu_unit.p.extruder_homing_endstop == SENSOR_EXTRUDER_ENTRY:
+                        if stop_sensor or mmu_unit.p.extruder_homing_endstop == SENSOR_EXTRUDER_ENTRY:
                             buffer += mmu_unit.toolhead_wrapper.p.toolhead_entry_to_extruder
                         room = bowden_length - mmu_unit.p.gate_parking_distance - buffer - advance
                         if room < 2 * step:
@@ -311,7 +313,6 @@ class MmuCalibrateGateCommand(CalibrationMixin, BaseCommand):
         if self.check_if_bypass(): return
         if self.check_if_invalid_gate(): return
 
-        length_given = gcmd.get('LENGTH', None) is not None
         length = gcmd.get_float('LENGTH', 400., above=0.)
         repeats = gcmd.get_int('REPEATS', 3, minval=1, maxval=10)
         all_gates = gcmd.get_int('ALL', 0, minval=0, maxval=1)
