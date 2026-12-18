@@ -257,6 +257,22 @@ class TestPurgeTemperature(BlobifierSessionMixin, unittest.TestCase):
         self.assertEqual(self.purge(self.purge_temp - 10), self.purge_temp - 10)
         self.assertEqual(self.waits, [self.purge_temp])
 
+    def purged_length(self, remaining):
+        # During a toolchange the load has already taken up the cut fragment; what the purge covers is
+        # what Happy Hare's volume calculation recorded
+        self.hh.mmu._purge_remaining = remaining
+        console = self.hh.printer.lookup_object('gcode').console
+        start = len(console)
+        self.hh.run_gcode("BLOBIFIER")
+        lines = [m for m in console[start:] if m.startswith('BLOBIFIER: Purging ')]
+        self.assertEqual(len(lines), 1, console[start:])
+        return int(lines[0].split()[2][:-2])
+
+    def test_purge_covers_the_cut_fragment_the_load_took_up(self):
+        self.bl.variables = dict(self.bl.variables, include_extruder_residual=True, purge_length=200.)
+        self.heater.target_temp = self.heater.smoothed_temp = self.purge_temp
+        self.assertEqual(self.purged_length(64.) - self.purged_length(2.), 62)
+
     def test_leaves_hotter_target_alone(self):
         self.assertEqual(self.purge(self.purge_temp + 10), self.purge_temp + 10)
 
