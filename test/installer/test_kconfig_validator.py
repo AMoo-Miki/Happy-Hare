@@ -80,7 +80,7 @@ class TestLedEffectValidators(unittest.TestCase):
     def test_every_customizable_color_and_effect_has_a_validator(self):
         kc = self.trees['boxturtle']
         names = LED_RGB_SYMS + tuple(self._effect_syms(kc))
-        self.assertEqual(len(self._effect_syms(kc)), 25)
+        self.assertEqual(len(self._effect_syms(kc)), 26)
         self.assertEqual([n for n in names if kc.syms[n].validator is None], [])
 
     def test_emu_tree_carries_its_effect_overrides(self):

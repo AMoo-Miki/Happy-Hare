@@ -433,6 +433,51 @@ class TestOptionalStaticRgb(LedTestCase):
         self.assertEqual(self.state(), 'gate_status')
 
 
+class TestPausedEffect(LedTestCase):
+    """
+    A plain pause (the user's, or an MMU pause after unlocking) has its own effect_paused,
+    so red can be kept for errors. A locked pause is an error and keeps effect_error.
+    """
+    PROFILE = profiles.BOXTURTLE.derive('leds_paused', syms={
+        'BOOL_CUSTOMIZE_LED_EFFECTS': True,
+        'PARAM_EFFECT_PAUSED': 'mmu_breathing_white_slow, (1, 1, 1)',
+    })
+
+    def test_a_plain_pause_uses_its_own_effect(self):
+        self.leds.print_state_changed('paused', 'printing')
+        self.assertEqual(self.state(), 'mmu_breathing_white_slow')
+
+    def test_a_locked_pause_stays_an_error(self):
+        self.leds.print_state_changed('pause_locked', 'printing')
+        self.assertEqual(self.state(), self.leds.effect_name(0, 'error'))
+
+
+class TestPausedEffectDefaults(unittest.TestCase):
+    def effect(self, profile, config_edit=None):
+        hh = session(profile, config_edit=config_edit)
+        try:
+            hh.boot()
+            return hh.mmu.led_manager.effect_name(0, 'paused'), hh.mmu.led_manager.effect_name(0, 'error')
+        finally:
+            hh.close()
+
+    def test_by_default_a_pause_looks_as_it_always_did(self):
+        paused, error = self.effect('boxturtle')
+        self.assertEqual(paused, error)
+
+    def test_a_config_from_before_effect_paused_pauses_with_its_error_effect(self):
+        def edit(fc):
+            fc.set('mmu_leds unit0', 'effect_error', 'mmu_breathing_red_slow, (1, 0, 0), 10')
+            fc.remove_option('mmu_leds unit0', 'effect_paused')
+        paused, error = self.effect('boxturtle', edit)
+        self.assertEqual((paused, error), ('mmu_breathing_red_slow', 'mmu_breathing_red_slow'))
+
+    def test_the_qidi_box_keeps_red_for_errors(self):
+        paused, error = self.effect(profiles.QIDI_PLUS4)
+        self.assertEqual(paused, 'qbox_white_blink_fast_unit0')
+        self.assertNotEqual(paused, error)
+
+
 class TestTransientFlash(LedTestCase):
     """set_transient_effect: paint a segment, then put back what was there."""
 

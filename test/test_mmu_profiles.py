@@ -1533,9 +1533,10 @@ class TestLedEffectParams(unittest.TestCase):
     def test_stock_defaults_match_the_previous_template(self):
         _, leds = self._leds('boxturtle')
         effects = {o: self._canonical(v) for o, v in leds.items() if o.startswith('effect_')}
-        self.assertEqual(len(effects), 25)
+        self.assertEqual(len(effects), 26)
         self.assertEqual(effects['effect_gate_available'], 'mmu_static_green, (0, 0.5, 0)')
         self.assertEqual(effects['effect_error'], 'mmu_red_strobe, (1, 0, 0), 10')
+        self.assertEqual(effects['effect_paused'], 'mmu_red_strobe, (1, 0, 0)') # A pause looks as it always did, without a timeout
         self.assertEqual(effects['effect_td1_fail'], 'mmu_red_strobe, (1, 0, 0), 3')
 
     def test_stock_colors_match_the_previous_template(self):
@@ -1623,7 +1624,7 @@ class TestLedEffectParams(unittest.TestCase):
                         children.append(child.item.name)
                     child = child.next
                 self.assertEqual(tuple(children[:4]), self.COLOR_PARAMS)
-                self.assertEqual(len(children), 29)
+                self.assertEqual(len(children), 30)
                 self.assertTrue(all(c.startswith('PARAM_EFFECT_') for c in children[4:]), children)
 
     def test_two_emus_define_their_own_effects_on_their_own_unit(self):

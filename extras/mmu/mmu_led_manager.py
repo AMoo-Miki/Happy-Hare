@@ -272,8 +272,8 @@ class MmuLedManager:
             elif state == "paused":
                 self._set_led(
                     unit, gate, # Focus to specific gate
-                    exit_effect=self.effect_name(unit, 'error'),
-                    status_effect=self.effect_name(unit, 'error')
+                    exit_effect=self.effect_name(unit, 'paused'),
+                    status_effect=self.effect_name(unit, 'paused')
                 )
 
             elif state == "ready":

@@ -653,6 +653,18 @@ if MMU_HAS_LEDS
         Format:
           [[REV]]effect_name [, (r,g,b) [, duration]][[/REV]]
 
+    config PARAM_EFFECT_PAUSED
+      string
+      prompt "Paused               " if BOOL_CUSTOMIZE_LED_EFFECTS
+      validator "$(led_effect)"
+      default "mmu_red_strobe,            (1, 0, 0)"
+      help
+        A pause that is not locked by an error (the
+        user's, or an MMU pause after unlocking). It
+        lasts until resumed, so no duration.
+        Format:
+          [[REV]]effect_name [, (r,g,b)][[/REV]]
+
     config PARAM_EFFECT_COMPLETE
       string
       prompt "Complete             " if BOOL_CUSTOMIZE_LED_EFFECTS
