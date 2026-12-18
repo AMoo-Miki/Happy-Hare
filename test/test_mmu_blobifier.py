@@ -6,6 +6,7 @@
 # here: marking BLOBIFIER as initialized.
 
 import logging
+import re
 import unittest
 
 from test.hh import profiles, session
@@ -264,9 +265,11 @@ class TestPurgeTemperature(BlobifierSessionMixin, unittest.TestCase):
         console = self.hh.printer.lookup_object('gcode').console
         start = len(console)
         self.hh.run_gcode("BLOBIFIER")
-        lines = [m for m in console[start:] if m.startswith('BLOBIFIER: Purging ')]
-        self.assertEqual(len(lines), 1, console[start:])
-        return int(lines[0].split()[2][:-2])
+        # The purge is split into blobs: 'BLOBIFIER: Blob i of n (Xmm)'
+        blobs = [re.match(r'BLOBIFIER: Blob \d+ of \d+ \(([\d.]+)mm\)', m) for m in console[start:]]
+        blobs = [float(b.group(1)) for b in blobs if b]
+        self.assertTrue(blobs, console[start:])
+        return round(sum(blobs))
 
     def test_purge_covers_the_cut_fragment_the_load_took_up(self):
         self.bl.variables = dict(self.bl.variables, include_extruder_residual=True, purge_length=200.)
