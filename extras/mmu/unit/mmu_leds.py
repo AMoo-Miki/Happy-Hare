@@ -149,6 +149,7 @@ class MmuLeds:
             'effect_preloading',
             'effect_initialized',
             'effect_error',
+            'effect_paused',
             'effect_complete',
             'effect_gate_selected',
             'effect_gate_available',
@@ -167,6 +168,8 @@ class MmuLeds:
         ]
         for key in effect_keys:
             operation = key[len('effect_'):]
+            if key == 'effect_paused' and config.get(key, None) is None:
+                continue # Older configs have no effect_paused: a pause shows effect_error, as it always did
             try:
                 effect, rgb_string, duration = MmuLeds.parse_effect_spec(
                     config.get(key, ''), config.get('empty_light', '(0,0,0)'))
@@ -175,6 +178,9 @@ class MmuLeds:
                 raise ValueError("Invalid value for '%s' in [mmu_leds]: %s" % (key, e))
             self.effects[operation] = effect
             self.effect_duration[operation] = duration
+        if 'paused' not in self.effects:
+            self.effects['paused'] = self.effects['error']
+            self.effect_duration['paused'] = None # A pause lasts until it is resumed
         self.effect_rgb[''] = (0,0,0)
 
     def _map_leds_to_gates(self, config, segment):

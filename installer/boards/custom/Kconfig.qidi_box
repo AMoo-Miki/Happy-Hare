@@ -278,6 +278,8 @@ red_pin: $(MCU_NAME):PC5\n\
     default "qbox_white_breathe_slow_$(UNIT_NAME), (1, 1, 1), 4"
   config PARAM_EFFECT_ERROR
     default "qbox_red_blink_$(UNIT_NAME), (1, 0, 0), 10"
+  config PARAM_EFFECT_PAUSED
+    default "qbox_white_blink_fast_$(UNIT_NAME), (1, 1, 1)"
   config PARAM_EFFECT_COMPLETE
     default "qbox_white_blink_fast_$(UNIT_NAME), (1, 1, 1), 5"
   config PARAM_EFFECT_GATE_SELECTED
