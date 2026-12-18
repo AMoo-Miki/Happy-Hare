@@ -204,10 +204,11 @@ class CalibrationMixin:
             mmu_unit.p.extruder_homing_endstop = orig_endstop
 
 
-    def _calibrate_encoder(self, length, repeats, min_speed, max_speed, accel, save=True):
+    def _calibrate_encoder(self, length, repeats, min_speed, max_speed, accel, save=True, stop_sensor=None):
         """
         Start: filament at start of bowden just past the encoder
         End: filament in the same spot in bowden
+        Returns False, with the filament back where it started, if the forward move reached stop_sensor
         """
         mmu = self.mmu
         mmu.check_gate_load_allowed() # slicer_bypass_tool: gate filament down the shared path
@@ -228,7 +229,15 @@ class CalibrationMixin:
 
                 # Move forward
                 mmu.initialize_filament_position(dwell=True)
-                mmu.move_filament(None, length, speed=test_speed, accel=accel, wait=True)
+                if stop_sensor:
+                    # Stops where the sensor triggers, so the back-off is only as far as the filament went
+                    actual, homed, _, _ = mmu.move_filament(None, length, speed=test_speed, accel=accel, wait=True, homing_move=1, endstop_name=stop_sensor)
+                    if homed:
+                        mmu.move_filament("Backing off %s sensor" % stop_sensor, -actual, speed=test_speed, accel=accel, wait=True)
+                        mean = None # Filament is back where it started, so its position is still known
+                        return False
+                else:
+                    mmu.move_filament(None, length, speed=test_speed, accel=accel, wait=True)
                 pos_counts = mmu.get_encoder_counts(dwell=True)
                 pos_values.append(pos_counts)
                 mmu.log_always("%s+ counts: %d" % (UI_SPACE*2, pos_counts))
