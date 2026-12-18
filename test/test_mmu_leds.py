@@ -453,8 +453,8 @@ class TestPausedEffect(LedTestCase):
 
 
 class TestPausedEffectDefaults(unittest.TestCase):
-    def effect(self, profile):
-        hh = session(profile)
+    def effect(self, profile, config_edit=None):
+        hh = session(profile, config_edit=config_edit)
         try:
             hh.boot()
             return hh.mmu.led_manager.effect_name(0, 'paused'), hh.mmu.led_manager.effect_name(0, 'error')
@@ -464,6 +464,13 @@ class TestPausedEffectDefaults(unittest.TestCase):
     def test_by_default_a_pause_looks_as_it_always_did(self):
         paused, error = self.effect('boxturtle')
         self.assertEqual(paused, error)
+
+    def test_a_config_from_before_effect_paused_pauses_with_its_error_effect(self):
+        def edit(fc):
+            fc.set('mmu_leds unit0', 'effect_error', 'mmu_breathing_red_slow, (1, 0, 0), 10')
+            fc.remove_option('mmu_leds unit0', 'effect_paused')
+        paused, error = self.effect('boxturtle', edit)
+        self.assertEqual((paused, error), ('mmu_breathing_red_slow', 'mmu_breathing_red_slow'))
 
     def test_the_qidi_box_keeps_red_for_errors(self):
         paused, error = self.effect(profiles.QIDI_PLUS4)
