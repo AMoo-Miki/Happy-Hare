@@ -732,10 +732,37 @@ class TestCalibrateEncoderFindsFilament(unittest.TestCase):
         self.hh.boot()
         self.hh.calibrate()
         self.unit = self.hh.mmu.mmu_unit(0)
+        # Where the config says the encoder is (the profile has it at the shared exit)
+        layout = self.hh.filament().layout
+        layout['mmu_encoder'] = layout['mmu_shared_exit'] + self.unit.p.gate_endstop_to_encoder
         self.hh.place_filament(0, position=TIP_AT_GATE)
         self.hh.run_gcode('MMU_PRELOAD GATE=0')
         self.hh.run_gcode('MMU_SELECT GATE=0')
         self.assertEqual(self.hh.errors, [])
+
+    def encoder_at(self):
+        return self.hh.filament().layout['mmu_encoder']
+
+    def tip_at_calibration(self, stray=0.):
+        """Run a calibration; the tip where its first measured move starts. stray: counts faked on the first step."""
+        tips = []
+        real = self.hh.mmu.move_filament
+
+        def spy(trace_str, dist, *args, **kwargs):
+            if trace_str is None and not tips:
+                tips.append(self.tip())
+            actual, homed, measured, delta = real(trace_str, dist, *args, **kwargs)
+            if stray and trace_str == 'Checking for filament':
+                spy.stray, measured = 0., max(measured, spy.stray)
+            return actual, homed, measured, delta
+
+        spy.stray = stray
+        self.hh.mmu.move_filament = spy
+        try:
+            self.hh.run_gcode('MMU_CALIBRATE_ENCODER LENGTH=100 REPEATS=1 SAVE=0')
+        finally:
+            del self.hh.mmu.move_filament
+        return tips[0] if tips else None
 
     def tip(self):
         return self.hh.filament().tip[0]
@@ -752,6 +779,19 @@ class TestCalibrateEncoderFindsFilament(unittest.TestCase):
         parked = self.tip()
         self.hh.run_gcode('MMU_CALIBRATE_ENCODER LENGTH=100 REPEATS=1 SAVE=0')
         self.assertEqual(self.hh.errors, [])
+        self.assertAlmostEqual(self.tip(), parked, delta=1.)
+
+    def test_the_tip_is_seated_past_the_encoder_before_calibrating(self):
+        tip = self.tip_at_calibration()
+        self.assertEqual(self.hh.errors, [])
+        self.assertGreater(tip, self.encoder_at() + self.unit.p.encoder_move_step_size + 1.)
+
+    def test_a_stray_count_does_not_end_the_search(self):
+        """A rogue count on the first step, far from the encoder: the seating move sees nothing, so search on."""
+        parked = self.tip()
+        tip = self.tip_at_calibration(stray=5.)
+        self.assertEqual(self.hh.errors, [])
+        self.assertGreater(tip, self.encoder_at() + self.unit.p.encoder_move_step_size * 0.5)
         self.assertAlmostEqual(self.tip(), parked, delta=1.)
 
     def test_filament_already_through_the_encoder_moves_little(self):
@@ -791,7 +831,7 @@ class TestCalibrateEncoderFindsFilament(unittest.TestCase):
         finally:
             del self.hh.mmu.move_filament
         self.assertTrue(any('Filament not detected in encoder' in e for e in self.hh.errors), self.hh.errors)
-        self.assertLessEqual(sum(d for d in moves if d > 0), self.search_limit() + 0.01)
+        self.assertAlmostEqual(sum(d for d in moves if d > 0), self.search_limit(), delta=0.01)
         self.assertAlmostEqual(self.tip(), parked, delta=1.)
 
 

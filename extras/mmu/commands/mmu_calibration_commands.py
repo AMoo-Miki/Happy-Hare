@@ -175,7 +175,7 @@ class MmuCalibrateEncoderCommand(CalibrationMixin, BaseCommand):
 
         # Feed in steps until the encoder counts, so filament parked at the gate is found as well as
         # filament already through the encoder. Bounded by how far the encoder can be from the park
-        # (never less than the 60mm this used to feed), so filament that misses it (e.g. a detached
+        # (never less than the 60mm this used to feed, plus a step to seat it), so filament that misses it (e.g. a detached
         # PTFE tube) is not fed on into the air
         step = mmu_unit.p.encoder_move_step_size
         search_max = max(60., mmu.get_encoder_dead_space(park=mmu_unit.p.gate_parking_distance) + step)
@@ -192,15 +192,17 @@ class MmuCalibrateEncoderCommand(CalibrationMixin, BaseCommand):
                         move = min(step, search_max - advance)
                         _,_,measured,_ = mmu.move_filament("Checking for filament", move)
                         advance += move
-                        found = measured >= mmu_unit.encoder.movement_min()
+                        if measured >= mmu_unit.encoder.movement_min():
+                            # Seat the tip past the encoder so the calibration's return moves can't pull it
+                            # out. The encoder must see most of this step, else the count was stray and the
+                            # search goes on (so the most fed is search_max plus this one step)
+                            _,_,seated,_ = mmu.move_filament("Seating filament in encoder", step)
+                            advance += step
+                            found = seated >= step * 0.5
 
                     if not found:
                         mmu.move_filament("Retracting filament", -advance)
                         raise MmuError("Filament not detected in encoder after %.1fmm. Ensure filament is available and the bowden is attached, then try again" % advance)
-
-                    # Seat the tip past the encoder so the calibration's return moves can't pull it out
-                    mmu.move_filament("Seating filament in encoder", step)
-                    advance += step
 
                     self._calibrate_encoder(length, repeats, min_speed, max_speed, accel, save)
                     _,_,_,_ = mmu.move_filament("Parking filament", -advance)
