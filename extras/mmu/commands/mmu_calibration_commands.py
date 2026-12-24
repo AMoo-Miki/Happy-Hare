@@ -196,7 +196,7 @@ class MmuCalibrateEncoderCommand(CalibrationMixin, BaseCommand):
         step = mmu_unit.p.encoder_move_step_size
         placed_by_hand = calibrator.check_if_not_calibrated(CALIBRATED_ENCODER, silent=True, check_gates=[gate])
         if placed_by_hand:
-            # Two steps' counts are compared below, so one count must be well under the slack allowed there
+            # The first step has to show whether the filament is already past the encoder, however coarse that is
             step = max(step, 5 * mmu_unit.encoder.get_resolution())
         dead_space = mmu.get_encoder_dead_space(park=mmu_unit.p.gate_parking_distance)
         search_max = max(60., dead_space + 2 * step)
@@ -214,6 +214,11 @@ class MmuCalibrateEncoderCommand(CalibrationMixin, BaseCommand):
                         _,_,measured,_ = mmu.move_filament("Checking for filament", move)
                         advance += move
                         if measured >= mmu_unit.encoder.movement_min():
+                            if placed_by_hand and advance <= step:
+                                # Nothing can have parked it, so it may be any distance past the encoder and the
+                                # moves can't be bounded. Only filament seen to arrive has a known tip
+                                mmu.move_filament("Retracting filament", -advance)
+                                raise MmuError("Encoder saw filament at once, so it may already be past it. Pull the filament back until its end is more than %.0fmm before the encoder and try again" % step)
                             # Seat the tip past the encoder so the calibration's return moves can't pull it
                             # out. The encoder must see most of this step, else the count was stray and the
                             # search goes on (so the most fed is search_max plus this one step)
@@ -231,16 +236,9 @@ class MmuCalibrateEncoderCommand(CalibrationMixin, BaseCommand):
                     tip = advance
                     if placed_by_hand:
                         # Until the encoder is calibrated nothing can park the filament (MMU_PRELOAD refuses): then
-                        # it only has to start short of the encoder. Seen to arrive there, its tip is known: at most
-                        # this step and the seating step past it. If the first step turned the wheel as much as the
-                        # seating step did, the filament didn't arrive but was there already, any distance past it
-                        # (compared with each other as the resolution isn't known yet). An encoder closer to the
-                        # park than the slack in that comparison can't be told apart
-                        slack = step * 0.25
-                        if searched <= step and dead_space > slack and measured > seated - slack:
-                            mmu.move_filament("Retracting filament", -advance)
-                            raise MmuError("Encoder saw filament at once, so it may already be past it. Pull the filament back to the gate and try again")
-                        tip = max(advance, dead_space + 2 * step)
+                        # it only has to start short of the encoder. Its tip was seen to arrive, so it is at most
+                        # that step and the seating step past it, plus what the encoder may miss before
+                        tip = max(advance, dead_space + 2 * step + mmu_unit.encoder.movement_min())
                     elif searched < dead_space - step:
                         mmu.move_filament("Retracting filament", -advance)
                         raise MmuError("Encoder saw filament after %.1fmm but it is %.1fmm from the park. Filament is not where it was parked: unload it and try again" % (searched, dead_space))

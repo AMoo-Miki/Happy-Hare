@@ -37,6 +37,7 @@
 # This file may be distributed under the terms of the GNU GPLv3 license.
 
 import logging
+import math
 import unittest
 
 from test.hh import cfg, profiles, session
@@ -923,52 +924,71 @@ class TestCalibrateEncoderFindsFilament(unittest.TestCase):
         self.assertLessEqual(max(tips), stop + 0.01)
 
     def test_first_calibration_with_the_encoder_close_to_the_park(self):
-        """With little dead space the distance fed can't tell where the filament started: the wheel does"""
+        """With little dead space the distance fed can't tell where the filament started: a silent first step does"""
         self.uncalibrate_encoder()
         step = self.unit.p.encoder_move_step_size
         for dead_space in (30., 10.):
             self.hh.mmu.get_encoder_dead_space = lambda *a, **k: dead_space
-            for offset, ok in ((-10., True), (-step - 5., True), (5., False), (300., False)):
+            for offset, ok in ((-step - 5., True), (-5., False), (5., False), (300., False)):
                 with self.subTest(dead_space=dead_space, offset=offset):
                     e = len(self.hh.errors)
                     self.hh.place_filament(0, position=self.encoder_at() + offset)
                     start = self.tip()
                     dists, _ = self.run_spied()
-                    refused = any('Pull the filament back to the gate' in err for err in self.hh.errors[e:])
+                    refused = any('Pull the filament back' in err for err in self.hh.errors[e:])
                     self.assertEqual(refused, not ok, self.hh.errors[e:])
                     if not ok:
                         self.assertLessEqual(sum(d for d in dists if d > 0), 2 * step)
                     self.assertAlmostEqual(self.tip(), start, delta=1.)
 
-    def test_first_calibration_with_a_coarse_encoder_and_a_short_step(self):
-        """One count more or less must not decide whether filament past the encoder is accepted"""
-        self.uncalibrate_encoder()
-        self.unit.encoder.set_resolution(3.)
-        for step in (5., 8., 10., 15.):
-            self.unit.p.encoder_move_step_size = step
-            for past in range(200, 206):
-                with self.subTest(step=step, past=past):
-                    e = len(self.hh.errors)
-                    self.hh.place_filament(0, position=self.encoder_at() + past)
-                    start = self.tip()
-                    self.run_spied('MMU_CALIBRATE_ENCODER LENGTH=5000 REPEATS=1 SAVE=0')
-                    self.assertTrue(any('Pull the filament back to the gate' in err for err in self.hh.errors[e:]), self.hh.errors[e:])
-                    self.assertAlmostEqual(self.tip(), start, delta=1.)
+    def uneven_wheel(self, resolution, duty):
+        """Count both edges of pulses that are high for `duty` of their period. Returns the wheel's position, [mm]"""
+        period, wheel = 2 * resolution, [0.]
 
-    def test_first_calibration_with_the_encoder_at_the_park(self):
-        """Filament at the park already touches the wheel, so finding it at once is normal"""
+        def edges(x):
+            return math.floor(x / period) + math.floor((x - duty * period) / period)
+
+        model = self.hh.filament()
+
+        def travel(gate, delta, start_tip, start_tail):
+            moved = model.travel_over(model.landmark('mmu_encoder', gate), start_tip, start_tail, delta)
+            before, wheel[0] = wheel[0], wheel[0] + (moved if delta > 0 else -moved)
+            for _, counter in self.hh._encoders():
+                counter.pulse(abs(edges(wheel[0]) - edges(before)))
+
+        travel.__name__ = '_on_encoder_travel' # So that it can be replaced in turn
+        names = [getattr(o, '__name__', '') for o in model.observers]
+        model.observers[names.index('_on_encoder_travel')] = travel
+        self.unit.encoder.set_resolution(resolution)
+        return wheel
+
+    def test_first_calibration_with_a_coarse_uneven_encoder(self):
+        """However its pulses fall, filament past the encoder is refused and filament short of it accepted"""
         self.uncalibrate_encoder()
-        self.hh.mmu.get_encoder_dead_space = lambda *a, **k: 0.
-        self.hh.place_filament(0, position=self.encoder_at())
-        self.run_spied()
-        self.assertEqual([e for e in self.hh.errors if 'Calibration steps' not in e], [])
+        for resolution, step in ((3., 15.), (3., 5.), (3., 16.), (5., 15.), (1., 5.)):
+            wheel = self.uneven_wheel(resolution, 0.3)
+            for place, ok in ((200., False), (-2 * max(step, 5 * resolution) + 1., True)):
+                for phase in range(6):
+                    with self.subTest(resolution=resolution, step=step, place=place, phase=phase):
+                        self.unit.p.encoder_move_step_size = step
+                        wheel[0] = phase * resolution / 3 + 0.013
+                        e = len(self.hh.errors)
+                        self.hh.mmu.set_filament_pos_state(FILAMENT_POS_UNLOADED)
+                        self.hh.place_filament(0, position=self.encoder_at() + place)
+                        start = self.tip()
+                        self.run_spied('MMU_CALIBRATE_ENCODER LENGTH=100 REPEATS=1 SAVE=0')
+                        errors = [err for err in self.hh.errors[e:] if 'Calibration steps' not in err]
+                        self.assertEqual(any('Pull the filament back' in err for err in errors), not ok, errors)
+                        if ok:
+                            self.assertEqual(errors, [])
+                        self.assertAlmostEqual(self.tip(), start, delta=1.)
 
     def test_first_calibration_refuses_filament_already_past_the_encoder(self):
         self.uncalibrate_encoder()
         self.hh.place_filament(0, position=self.encoder_at() + 50.)
         start = self.tip()
         dists, _ = self.run_spied()
-        self.assertTrue(any('Pull the filament back to the gate' in e for e in self.hh.errors), self.hh.errors)
+        self.assertTrue(any('Pull the filament back' in e for e in self.hh.errors), self.hh.errors)
         self.assertLessEqual(sum(d for d in dists if d > 0), 2 * self.unit.p.encoder_move_step_size)
         self.assertAlmostEqual(self.tip(), start, delta=1.)
 
