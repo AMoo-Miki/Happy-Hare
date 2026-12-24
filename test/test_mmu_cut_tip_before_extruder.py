@@ -474,6 +474,12 @@ class TestCutFragmentLeftOnToolheadSensor(BeforeExtruderCutCase):
         self.load_with_covered_sensor(unload=False)
         self.assertTrue(any('toolhead sensor malfunction' in e for e in self.hh.errors), self.hh.errors)
 
+    def test_a_fragment_left_in_the_gears_does_not_explain_the_sensor(self):
+        self.unload()
+        self.assertTrue(self.mmu._fragment_covers_toolhead_sensor())
+        self.extruder.cut_fragment_position = self.unit.toolhead_wrapper.p.toolhead_extruder_to_nozzle
+        self.assertFalse(self.mmu._fragment_covers_toolhead_sensor())
+
     def test_extruder_only_test_form_tip_leaves_the_fragment_at_the_gears(self):
         self.hh.run_gcode('MMU_TEST_FORM_TIP EXTRUDER_ONLY=1')
         self.assertGreater(self.extruder.filament_cut_fragment, 0.)

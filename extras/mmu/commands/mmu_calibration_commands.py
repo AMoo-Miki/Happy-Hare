@@ -194,9 +194,12 @@ class MmuCalibrateEncoderCommand(CalibrationMixin, BaseCommand):
         # feed, plus a step to seat it), so filament that misses it (e.g. a detached PTFE tube) is not fed on
         # into the air
         step = mmu_unit.p.encoder_move_step_size
+        placed_by_hand = calibrator.check_if_not_calibrated(CALIBRATED_ENCODER, silent=True, check_gates=[gate])
+        if placed_by_hand:
+            # Two steps' counts are compared below, so one count must be well under the slack allowed there
+            step = max(step, 5 * mmu_unit.encoder.get_resolution())
         dead_space = mmu.get_encoder_dead_space(park=mmu_unit.p.gate_parking_distance)
         search_max = max(60., dead_space + 2 * step)
-        placed_by_hand = calibrator.check_if_not_calibrated(CALIBRATED_ENCODER, silent=True, check_gates=[gate])
 
         try:
             mmu.calibrating = True

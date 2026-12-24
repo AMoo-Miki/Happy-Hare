@@ -940,6 +940,29 @@ class TestCalibrateEncoderFindsFilament(unittest.TestCase):
                         self.assertLessEqual(sum(d for d in dists if d > 0), 2 * step)
                     self.assertAlmostEqual(self.tip(), start, delta=1.)
 
+    def test_first_calibration_with_a_coarse_encoder_and_a_short_step(self):
+        """One count more or less must not decide whether filament past the encoder is accepted"""
+        self.uncalibrate_encoder()
+        self.unit.encoder.set_resolution(3.)
+        for step in (5., 8., 10., 15.):
+            self.unit.p.encoder_move_step_size = step
+            for past in range(200, 206):
+                with self.subTest(step=step, past=past):
+                    e = len(self.hh.errors)
+                    self.hh.place_filament(0, position=self.encoder_at() + past)
+                    start = self.tip()
+                    self.run_spied('MMU_CALIBRATE_ENCODER LENGTH=5000 REPEATS=1 SAVE=0')
+                    self.assertTrue(any('Pull the filament back to the gate' in err for err in self.hh.errors[e:]), self.hh.errors[e:])
+                    self.assertAlmostEqual(self.tip(), start, delta=1.)
+
+    def test_first_calibration_with_the_encoder_at_the_park(self):
+        """Filament at the park already touches the wheel, so finding it at once is normal"""
+        self.uncalibrate_encoder()
+        self.hh.mmu.get_encoder_dead_space = lambda *a, **k: 0.
+        self.hh.place_filament(0, position=self.encoder_at())
+        self.run_spied()
+        self.assertEqual([e for e in self.hh.errors if 'Calibration steps' not in e], [])
+
     def test_first_calibration_refuses_filament_already_past_the_encoder(self):
         self.uncalibrate_encoder()
         self.hh.place_filament(0, position=self.encoder_at() + 50.)
