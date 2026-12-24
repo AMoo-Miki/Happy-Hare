@@ -947,10 +947,10 @@ class TestCalibrateEncoderFindsFilament(unittest.TestCase):
     def test_first_calibration_takes_filament_at_a_park_close_to_the_encoder(self):
         """ERCF parks 11 to 16mm before its encoder, about one step: filament at the park is fine"""
         self.uncalibrate_encoder()
-        for dead_space, resolution in ((11., 1.469), (13., 0.7059), (13., 1.469), (16., 0.979)):
+        for dead_space, resolution, off in ((11., 1.469, 0.), (13., 0.7059, 0.), (13., 1.469, 0.), (16., 0.979, 0.), (13., 0.7059, 1.)):
             self.hh.mmu.get_encoder_dead_space = lambda *a, **k: dead_space
             wheel = self.uneven_wheel(resolution, 0.3)
-            for place, ok in ((-dead_space, True), (200., False)):
+            for place, ok in ((off - dead_space, True), (200., False)):
                 for phase in range(6):
                     with self.subTest(dead_space=dead_space, resolution=resolution, place=place, phase=phase):
                         wheel[0] = phase * resolution / 3 + 0.013
@@ -960,34 +960,77 @@ class TestCalibrateEncoderFindsFilament(unittest.TestCase):
                         self.run_spied()
                         errors = [err for err in self.hh.errors[e:] if 'Calibration steps' not in err]
                         self.assertEqual(any('Pull the filament back' in err for err in errors), not ok, errors)
+                        if not ok:
+                            first_step = min(self.unit.p.encoder_move_step_size, dead_space - 1.5 * resolution)
+                            self.assertIn('more than %.0fmm before' % first_step, errors[0])
+
+    def bowdenless(self, profile):
+        """A first calibration on a machine without an entry sensor. Returns where its bowden starts and its extruder"""
+        hh = self.hh = session(profile)
+        self.addCleanup(hh.close)
+        hh.boot()
+        hh.calibrate()
+        self.unit = hh.mmu.mmu_unit(0)
+        hh.run_gcode('MMU_SELECT GATE=0')
+        self.uncalibrate_encoder()
+        self.unit.calibrator._bowden_lengths = [-1] * self.unit.num_gates
+        return self.encoder_at() - hh.mmu.get_encoder_dead_space(), hh.filament().layout['extruder']
+
+    def advised_margin(self):
+        self.hh.mmu.set_filament_pos_state(FILAMENT_POS_UNLOADED)
+        self.hh.place_filament(0, position=self.encoder_at() - 100.)
+        self.run_spied('MMU_CALIBRATE_ENCODER REPEATS=1 SAVE=0')
+        return float(re.search(r'at least (\d+)mm shorter', self.hh.errors[-1]).group(1))
+
+    def calibrate_from(self, start, length):
+        """Returns the furthest the tip got, the errors and the console output"""
+        e, n = len(self.hh.errors), len(self.hh.console)
+        self.hh.mmu.set_filament_pos_state(FILAMENT_POS_UNLOADED)
+        self.hh.place_filament(0, position=self.encoder_at() + start)
+        _, tips = self.run_spied('MMU_CALIBRATE_ENCODER LENGTH=%.1f REPEATS=1 SAVE=0' % length)
+        return max(tips), [err for err in self.hh.errors[e:] if 'Calibration steps' not in err], '\n'.join(self.hh.console[n:])
+
+    def test_the_wrong_encoder_type_does_not_reach_the_extruder(self):
+        """At half the true resolution seating may need several steps, each taking the tip further"""
+        for profile in ('encoder', 'kms'):
+            endstop, extruder = self.bowdenless(profile)
+            wheel = self.uneven_wheel(1.469, 0.5)
+            self.unit.encoder.set_resolution(0.7059)
+            margin, accepted = self.advised_margin(), 0
+            for bowden in (-1, extruder - endstop):
+                self.unit.calibrator._bowden_lengths = [bowden] * self.unit.num_gates
+                for start in (-16., -20., -25.):
+                    for phase in range(4):
+                        with self.subTest(profile=profile, bowden=bowden, start=start, phase=phase):
+                            wheel[0] = phase * 1.469 / 2 + 0.013
+                            furthest, errors, _ = self.calibrate_from(start, extruder - endstop - margin if bowden < 0 else 5000.)
+                            accepted += not errors
+                            self.assertLess(furthest, extruder - 10.)
+            self.assertGreater(accepted, 0)
+
+    def test_little_length_left_after_seating_is_refused(self):
+        self.bowdenless('encoder')
+        _, errors, _ = self.calibrate_from(-20., 2 * self.unit.p.encoder_move_step_size - 1.)
+        self.assertTrue(any('too little to calibrate over' in err for err in errors), errors)
 
     def test_the_length_advised_without_a_bowden_length_is_safe(self):
         """Nothing else stops the filament when the machine has no entry sensor"""
         for profile in ('encoder', 'tradrack_encoder', 'kms', 'quattrobox_v2'):
             with self.subTest(profile=profile):
-                hh = self.hh = session(profile)
-                self.addCleanup(hh.close)
-                hh.boot()
-                hh.calibrate()
-                self.unit = hh.mmu.mmu_unit(0)
-                hh.run_gcode('MMU_SELECT GATE=0')
-                self.uncalibrate_encoder()
-                self.unit.calibrator._bowden_lengths = [-1] * self.unit.num_gates
-                hh.mmu.set_filament_pos_state(FILAMENT_POS_UNLOADED)
-                hh.place_filament(0, position=self.encoder_at() - 100.)
-                self.run_spied('MMU_CALIBRATE_ENCODER REPEATS=1 SAVE=0')
-                margin = float(re.search(r'at least (\d+)mm shorter', hh.errors[-1]).group(1))
-                endstop = self.encoder_at() - hh.mmu.get_encoder_dead_space()
-                extruder = hh.filament().layout['extruder']
+                endstop, extruder = self.bowdenless(profile)
+                bowden, margin = extruder - endstop, self.advised_margin()
                 step = self.unit.p.encoder_move_step_size
                 for start in (1. - step, -step - 1., -step - 5., -1.5 * step):
-                    e = len(hh.errors)
-                    hh.mmu.set_filament_pos_state(FILAMENT_POS_UNLOADED)
-                    hh.place_filament(0, position=self.encoder_at() + start)
-                    _, tips = self.run_spied('MMU_CALIBRATE_ENCODER LENGTH=%.1f REPEATS=1 SAVE=0' % (extruder - endstop - margin))
-                    self.assertEqual([err for err in hh.errors[e:] if 'Calibration steps' not in err], [])
-                    self.assertLess(max(tips), extruder)
-                    self.assertGreater(max(tips), extruder - margin) # Not needlessly short
+                    furthest, errors, console = self.calibrate_from(start, bowden - margin)
+                    self.assertEqual(errors, [])
+                    self.assertIn('at least %.0fmm shorter' % margin, console)
+                    self.assertLess(furthest, extruder)
+
+                # The same as the room when the bowden length is known
+                self.unit.calibrator._bowden_lengths = [bowden] * self.unit.num_gates
+                _, _, console = self.calibrate_from(-1.5 * step, 5000.)
+                room = float(re.search(r'Calibrating over ([\d.]+)mm', console).group(1))
+                self.assertAlmostEqual(room, bowden - margin, delta=1.1)
 
     def uneven_wheel(self, resolution, duty):
         """Count both edges of pulses that are high for `duty` of their period. Returns the wheel's position, [mm]"""
@@ -1024,11 +1067,13 @@ class TestCalibrateEncoderFindsFilament(unittest.TestCase):
                         self.hh.mmu.set_filament_pos_state(FILAMENT_POS_UNLOADED)
                         self.hh.place_filament(0, position=self.encoder_at() + place)
                         start = self.tip()
-                        self.run_spied('MMU_CALIBRATE_ENCODER LENGTH=100 REPEATS=1 SAVE=0')
+                        dists, _ = self.run_spied('MMU_CALIBRATE_ENCODER LENGTH=100 REPEATS=1 SAVE=0')
                         errors = [err for err in self.hh.errors[e:] if 'Calibration steps' not in err]
                         self.assertEqual(any('Pull the filament back' in err for err in errors), not ok, errors)
                         if ok:
                             self.assertEqual(errors, [])
+                            # A shorter step could pass the encoder uncounted, and the tip would not be known
+                            self.assertGreaterEqual(dists[1], 5 * resolution)
                         self.assertAlmostEqual(self.tip(), start, delta=1.)
 
     def test_first_calibration_refuses_filament_already_past_the_encoder(self):
