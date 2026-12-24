@@ -900,6 +900,37 @@ class TestCalibrateEncoderFindsFilament(unittest.TestCase):
                     self.assertTrue(any('not where it was parked' in err for err in self.hh.errors[e:]), self.hh.errors)
                 self.assertAlmostEqual(self.tip(), start, delta=1.)
 
+    def uncalibrate_encoder(self):
+        from extras.mmu.mmu_constants import CALIBRATED_ENCODER
+        self.unit.p.skip_cal_encoder = 0 # A Box may skip it, and then preloads without it
+        self.unit.calibrator.calibration_status &= ~CALIBRATED_ENCODER
+        self.unit.encoder.calibrated = False
+
+    def test_first_calibration_takes_filament_placed_by_hand(self):
+        """MMU_PRELOAD refuses until the encoder is calibrated, so nothing can park the filament for the first one."""
+        self.uncalibrate_encoder()
+        step = self.unit.p.encoder_move_step_size
+        self.hh.place_filament(0, position=self.encoder_at() - 1.5 * step)
+        start = self.tip()
+        _, tips = self.run_spied('MMU_CALIBRATE_ENCODER LENGTH=5000 REPEATS=1 SAVE=0')
+        self.assertEqual([e for e in self.hh.errors if 'Calibration steps' not in e], [])
+        self.assertAlmostEqual(self.tip(), start, delta=1.)
+
+        # The tip is nearer the extruder than the distance fed says: the cap must allow for it
+        p = self.unit.p
+        stop = (self.encoder_at() - self.dead_space() + self.unit.calibrator.get_bowden_length(0) - p.gate_parking_distance
+                - p.bowden_load_homing_buffer - self.unit.toolhead_wrapper.p.toolhead_entry_to_extruder)
+        self.assertLessEqual(max(tips), stop + 0.01)
+
+    def test_first_calibration_refuses_filament_already_past_the_encoder(self):
+        self.uncalibrate_encoder()
+        self.hh.place_filament(0, position=self.encoder_at() + 50.)
+        start = self.tip()
+        dists, _ = self.run_spied()
+        self.assertTrue(any('Pull the filament back to the gate' in e for e in self.hh.errors), self.hh.errors)
+        self.assertLessEqual(sum(d for d in dists if d > 0), 2 * self.unit.p.encoder_move_step_size)
+        self.assertAlmostEqual(self.tip(), start, delta=1.)
+
     def test_a_move_that_ends_short_saves_nothing(self):
         """A homing move cut short (e.g. a homing error) must not have its counts set against the full length."""
         for short_by in (50., 2.):

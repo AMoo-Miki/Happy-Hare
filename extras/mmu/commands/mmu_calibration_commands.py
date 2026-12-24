@@ -196,6 +196,7 @@ class MmuCalibrateEncoderCommand(CalibrationMixin, BaseCommand):
         step = mmu_unit.p.encoder_move_step_size
         dead_space = mmu.get_encoder_dead_space(park=mmu_unit.p.gate_parking_distance)
         search_max = max(60., dead_space + 2 * step)
+        placed_by_hand = calibrator.check_if_not_calibrated(CALIBRATED_ENCODER, silent=True, check_gates=[gate])
 
         try:
             mmu.calibrating = True
@@ -223,12 +224,21 @@ class MmuCalibrateEncoderCommand(CalibrationMixin, BaseCommand):
                         raise MmuError("Filament not detected in encoder after %.1fmm. Ensure filament is available and the bowden is attached, then try again" % advance)
 
                     # Filament parked at the gate can't reach the encoder in less than the dead space (a step's
-                    # slack for the park). Earlier means it was further along, and then its moves can't be bounded
+                    # slack for the park). Earlier means it was further along, and then its moves can't be bounded.
+                    # Until the encoder is calibrated nothing can park the filament (MMU_PRELOAD refuses), so it was
+                    # placed by hand: then it only has to start short of the encoder. Seen to arrive there, its tip
+                    # is known: at most this step and the seating step past it
+                    tip = advance
                     if searched < dead_space - step:
-                        mmu.move_filament("Retracting filament", -advance)
-                        raise MmuError("Encoder saw filament after %.1fmm but it is %.1fmm from the park. Filament is not where it was parked: unload it and try again" % (searched, dead_space))
+                        if placed_by_hand and searched > step:
+                            tip = dead_space + 2 * step
+                        else:
+                            mmu.move_filament("Retracting filament", -advance)
+                            if placed_by_hand:
+                                raise MmuError("Encoder saw filament at once, so it may already be past it. Pull the filament back to the gate and try again")
+                            raise MmuError("Encoder saw filament after %.1fmm but it is %.1fmm from the park. Filament is not where it was parked: unload it and try again" % (searched, dead_space))
 
-                    # The tip is now 'advance' from the park. Keep the calibration moves short of the extruder.
+                    # The tip is now 'tip' from the park. Keep the calibration moves short of the extruder.
                     # The early check above lets a tip through up to two steps ahead of the park, which the
                     # homing buffer and the entry sensor (if fitted) cover
                     if bowden_length > 0:
@@ -237,7 +247,7 @@ class MmuCalibrateEncoderCommand(CalibrationMixin, BaseCommand):
                         buffer = mmu_unit.p.bowden_load_homing_buffer
                         if stop_sensor or mmu_unit.p.extruder_homing_endstop == SENSOR_EXTRUDER_ENTRY:
                             buffer += mmu_unit.toolhead_wrapper.p.toolhead_entry_to_extruder
-                        room = bowden_length - mmu_unit.p.gate_parking_distance - buffer - advance
+                        room = bowden_length - mmu_unit.p.gate_parking_distance - buffer - tip
                         if room < 2 * step:
                             mmu.move_filament("Parking filament", -advance)
                             raise MmuError("Only %.1fmm of bowden ahead of the encoder, too little to calibrate over" % room)
