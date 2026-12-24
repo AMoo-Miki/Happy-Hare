@@ -2468,12 +2468,12 @@ class TestRound3Guards(SlicerBypassCase):
     def test_the_option_is_refused_without_a_bypass_unit(self):
         with mock.patch.object(type(self.mmu.mmu_machine), 'unit_with_bypass', None):
             self.assertEqual(self.mmu.refresh_bypass_tool(), -1)
-        self.logged_startup_problem('bypass')
+            self.logged_startup_problem('bypass')
 
     def test_the_option_is_refused_when_the_entry_sensor_is_not_on_the_bypass(self):
         with mock.patch.object(type(self.mmu.sensor_manager), 'bypass_sensors_map', {}):
             self.assertEqual(self.mmu.refresh_bypass_tool(), -1)
-        self.logged_startup_problem('entry sensor')
+            self.logged_startup_problem('entry sensor')
 
     def test_a_gate_only_user_is_not_vetoed_by_a_disabled_entry_sensor(self):
         self.gcode('MMU_SELECT GATE=2', settle=3.0)
