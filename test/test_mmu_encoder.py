@@ -922,6 +922,24 @@ class TestCalibrateEncoderFindsFilament(unittest.TestCase):
                 - p.bowden_load_homing_buffer - self.unit.toolhead_wrapper.p.toolhead_entry_to_extruder)
         self.assertLessEqual(max(tips), stop + 0.01)
 
+    def test_first_calibration_with_the_encoder_close_to_the_park(self):
+        """With little dead space the distance fed can't tell where the filament started: the wheel does"""
+        self.uncalibrate_encoder()
+        step = self.unit.p.encoder_move_step_size
+        for dead_space in (30., 10.):
+            self.hh.mmu.get_encoder_dead_space = lambda *a, **k: dead_space
+            for offset, ok in ((-10., True), (-step - 5., True), (5., False), (300., False)):
+                with self.subTest(dead_space=dead_space, offset=offset):
+                    e = len(self.hh.errors)
+                    self.hh.place_filament(0, position=self.encoder_at() + offset)
+                    start = self.tip()
+                    dists, _ = self.run_spied()
+                    refused = any('Pull the filament back to the gate' in err for err in self.hh.errors[e:])
+                    self.assertEqual(refused, not ok, self.hh.errors[e:])
+                    if not ok:
+                        self.assertLessEqual(sum(d for d in dists if d > 0), 2 * step)
+                    self.assertAlmostEqual(self.tip(), start, delta=1.)
+
     def test_first_calibration_refuses_filament_already_past_the_encoder(self):
         self.uncalibrate_encoder()
         self.hh.place_filament(0, position=self.encoder_at() + 50.)

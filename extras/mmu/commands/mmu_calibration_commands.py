@@ -225,18 +225,22 @@ class MmuCalibrateEncoderCommand(CalibrationMixin, BaseCommand):
 
                     # Filament parked at the gate can't reach the encoder in less than the dead space (a step's
                     # slack for the park). Earlier means it was further along, and then its moves can't be bounded.
-                    # Until the encoder is calibrated nothing can park the filament (MMU_PRELOAD refuses), so it was
-                    # placed by hand: then it only has to start short of the encoder. Seen to arrive there, its tip
-                    # is known: at most this step and the seating step past it
                     tip = advance
-                    if searched < dead_space - step:
-                        if placed_by_hand and searched > step:
-                            tip = dead_space + 2 * step
-                        else:
+                    if placed_by_hand:
+                        # Until the encoder is calibrated nothing can park the filament (MMU_PRELOAD refuses): then
+                        # it only has to start short of the encoder. Seen to arrive there, its tip is known: at most
+                        # this step and the seating step past it. If the first step turned the wheel as much as the
+                        # seating step did, the filament didn't arrive but was there already, any distance past it
+                        # (compared with each other as the resolution isn't known yet). An encoder closer to the
+                        # park than the slack in that comparison can't be told apart
+                        slack = step * 0.25
+                        if searched <= step and dead_space > slack and measured > seated - slack:
                             mmu.move_filament("Retracting filament", -advance)
-                            if placed_by_hand:
-                                raise MmuError("Encoder saw filament at once, so it may already be past it. Pull the filament back to the gate and try again")
-                            raise MmuError("Encoder saw filament after %.1fmm but it is %.1fmm from the park. Filament is not where it was parked: unload it and try again" % (searched, dead_space))
+                            raise MmuError("Encoder saw filament at once, so it may already be past it. Pull the filament back to the gate and try again")
+                        tip = max(advance, dead_space + 2 * step)
+                    elif searched < dead_space - step:
+                        mmu.move_filament("Retracting filament", -advance)
+                        raise MmuError("Encoder saw filament after %.1fmm but it is %.1fmm from the park. Filament is not where it was parked: unload it and try again" % (searched, dead_space))
 
                     # The tip is now 'tip' from the park. Keep the calibration moves short of the extruder.
                     # The early check above lets a tip through up to two steps ahead of the park, which the
