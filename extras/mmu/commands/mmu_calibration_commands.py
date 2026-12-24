@@ -225,7 +225,7 @@ class MmuCalibrateEncoderCommand(CalibrationMixin, BaseCommand):
                 with mmu.require_encoder():
                     advance = 0.
                     silent = 0. # How far it was fed when the encoder last stayed still
-                    found = False
+                    found = counted = False
                     while not found and advance < search_max - 0.01:
                         move = min(step if advance else first_step, search_max - advance)
                         _,_,measured,_ = mmu.move_filament("Checking for filament", move)
@@ -239,6 +239,7 @@ class MmuCalibrateEncoderCommand(CalibrationMixin, BaseCommand):
                             # Seat the tip past the encoder so the calibration's return moves can't pull it
                             # out. The encoder must see most of this step, else the count was stray and the
                             # search goes on (so the most fed is search_max plus this one step)
+                            counted = True
                             searched = advance
                             _,_,seated,_ = mmu.move_filament("Seating filament in encoder", step)
                             advance += step
@@ -248,6 +249,8 @@ class MmuCalibrateEncoderCommand(CalibrationMixin, BaseCommand):
 
                     if not found:
                         mmu.move_filament("Retracting filament", -advance)
+                        if counted:
+                            raise MmuError("Encoder counted, but less than half of what was fed (%.1fmm in all). Check the encoder type and resolution, that the filament isn't slipping and that the bowden is attached, then try again" % advance)
                         raise MmuError("Filament not detected in encoder after %.1fmm. Ensure filament is available and the bowden is attached, then try again" % advance)
 
                     # Filament parked at the gate can't reach the encoder in less than the dead space (a step's
@@ -277,7 +280,7 @@ class MmuCalibrateEncoderCommand(CalibrationMixin, BaseCommand):
                             length = room
                     else:
                         length -= extra # The advice doesn't include it
-                        if length < 2 * step:
+                        if placed_by_hand and length < 2 * step:
                             mmu.move_filament("Parking filament", -advance)
                             raise MmuError("Only %.1fmm of LENGTH left after seating the filament, too little to calibrate over" % length)
                         mmu.log_warning("Bowden length is not calibrated, so LENGTH=%.1fmm can't be checked against it. %s" % (length, advice))

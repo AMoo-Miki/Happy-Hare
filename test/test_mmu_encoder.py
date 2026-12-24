@@ -1013,6 +1013,21 @@ class TestCalibrateEncoderFindsFilament(unittest.TestCase):
         _, errors, _ = self.calibrate_from(-20., 2 * self.unit.p.encoder_move_step_size - 1.)
         self.assertTrue(any('too little to calibrate over' in err for err in errors), errors)
 
+    def test_a_calibrated_encoder_takes_a_short_length_without_a_bowden_length(self):
+        self.unit.calibrator._bowden_lengths = [-1] * self.unit.num_gates
+        self.run_spied('MMU_CALIBRATE_ENCODER LENGTH=25 REPEATS=1 SAVE=0')
+        self.assertEqual(self.hh.errors, [])
+
+    def test_an_encoder_that_counts_far_too_little_is_not_called_missing_filament(self):
+        self.uncalibrate_encoder()
+        self.uneven_wheel(3., 0.5)
+        self.unit.encoder.set_resolution(1.)
+        self.hh.place_filament(0, position=self.encoder_at() - 20.)
+        start = self.tip()
+        self.run_spied()
+        self.assertTrue(any('Check the encoder type' in e for e in self.hh.errors), self.hh.errors)
+        self.assertAlmostEqual(self.tip(), start, delta=1.)
+
     def test_the_length_advised_without_a_bowden_length_is_safe(self):
         """Nothing else stops the filament when the machine has no entry sensor"""
         for profile in ('encoder', 'tradrack_encoder', 'kms', 'quattrobox_v2'):
