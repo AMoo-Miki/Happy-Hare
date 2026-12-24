@@ -109,10 +109,10 @@ class TestSimulatorMacros(unittest.TestCase):
             with contextlib.redirect_stdout(io.StringIO()):
                 console.boot()
                 gcode_move = console.hh.printer.lookup_object('gcode_move')
-                gcode_move.absolute_extrude = True
+                gcode_move.allow_absolute_extrude = True
                 console.run_command('MMU_TEST_PURGE')
             self.assertEqual(console.hh.errors, [])
-            self.assertTrue(gcode_move.absolute_extrude)
+            self.assertTrue(gcode_move.allow_absolute_extrude)
         finally:
             console.close()
 
@@ -158,7 +158,7 @@ class TestSimulatorBridge(unittest.TestCase):
     def test_console_runs_tool_selection_macro(self):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            console = Console(parse_args(['--profile','boxturtle','--serve','0','--no-log','--no-live','--pace','0','--plain'])).boot()
+            console = Console(parse_args(['--profile','boxturtle','--serve','0','--no-log','--no-live','--no-sim-time','--plain'])).boot()
         try:
             with contextlib.redirect_stdout(out):
                 console.bridge.rpc_printer_gcode_script(None, {'script':'T1'})

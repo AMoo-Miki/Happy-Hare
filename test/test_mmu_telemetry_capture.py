@@ -57,6 +57,21 @@ class TestTelemetryCapture(unittest.TestCase):
     def emit(self):
         self.hh.mmu.movement_telemetry.state('cut', cutter='toolhead')
 
+    def test_a_capture_begun_inside_a_move_records_its_state_but_not_its_outcome(self):
+        telemetry = self.hh.mmu.movement_telemetry
+        with telemetry.operation() as move:
+            move.start(unit='unit0', gate=0)     # Nobody is listening yet
+            capture = self.capture()
+            self.hh.mmu.drive().set_filament_position(42.)
+            move.finish(status='ok')
+        records = capture.read()['records']
+        self.assertEqual([r['event'] for r in records], ['session', 'state_delta'])
+        self.assertFalse(capture.open_moves)
+        with telemetry.operation() as move:      # One it saw start is recorded whole
+            move.start(unit='unit0', gate=0)
+            move.finish(status='ok')
+        self.assertEqual([r['event'] for r in capture.read()['records'][2:]], ['movement_start', 'movement_outcome'])
+
     def test_a_capture_that_fails_to_start_leaves_no_timer(self):
         reactor = self.hh.mmu.reactor
         with mock.patch.object(reactor, 'register_timer', wraps=reactor.register_timer) as register, \
@@ -130,6 +145,11 @@ class TestTelemetryCapture(unittest.TestCase):
                 facts = capture.read()['records'][0]['state']
                 self.assertEqual(facts['printer']['mmu_machine']['units'][unit.name]
                                  ['has_per_gate_heaters'], expected)
+
+    def test_extruder_nozzle_diameter_is_captured(self):
+        self.hh.mmu.printer.lookup_object('extruder').nozzle_diameter = 0.6
+        baseline = self.capture().read()['records'][0]['state']
+        self.assertEqual(baseline['printer']['mmu_machine']['units']['unit0']['extruder']['nozzle_diameter'], 0.6)
 
     def test_extruder_target_temperature_is_captured(self):
         heater = self.hh.mmu.printer.lookup_object('extruder').get_heater()
@@ -273,19 +293,19 @@ class TestTelemetryCapture(unittest.TestCase):
         machine = lambda: self.State(self.hh.mmu)()['printer']['mmu_machine']
         self.assertIsNone(machine()['mmu_cutter'])
         self.hh.mmu.has_mmu_cutter = True
-        self.assertEqual(machine()['mmu_cutter'], {'blade_pos': None})  # No servo cutter variables on this profile
+        self.assertEqual(machine()['mmu_cutter'], {'blade_pos': None, 'cut_length': None})  # No servo cutter variables on this profile
 
     def test_the_servo_cutter_variables_are_with_the_macros(self):
         mmu = self.hh.mmu
         mmu.has_mmu_cutter = True
-        cutter = self.hh.printer.lookup_object('gcode_macro _MMU_CUT_TIP_VARS')
+        cutter = mock.Mock(variables=dict(blade_pos=35, cut_length=10))
         lookup = self.hh.printer.lookup_object
         self.hh.printer.lookup_object = lambda name, *default: (
             cutter if name == 'gcode_macro _MMU_SERVO_CUTTER_VARS' else lookup(name, *default))
         self.addCleanup(setattr, self.hh.printer, 'lookup_object', lookup)
         state = self.State(mmu)()
-        self.assertEqual(state['macros']['_MMU_SERVO_CUTTER_VARS']['blade_pos'], cutter.variables['blade_pos'])
-        self.assertEqual(state['printer']['mmu_machine']['mmu_cutter'], {'blade_pos': cutter.variables['blade_pos']})
+        self.assertEqual(state['macros']['_MMU_SERVO_CUTTER_VARS'], {'blade_pos': 35, 'cut_length': 10})
+        self.assertEqual(state['printer']['mmu_machine']['mmu_cutter'], {'blade_pos': 35, 'cut_length': 10})
 
     def test_the_blobifier_approach_shaker_and_heights_are_with_the_macros(self):
         blobifier = mock.Mock(variables=dict(brush_clearance_x=20, purge_start=0.2, enable_shaker=1, shaker_arm_z=2))
@@ -349,6 +369,9 @@ class TestTelemetryCapture(unittest.TestCase):
         mmu.p.form_tip_macro = '_MMU_CUT_TIP'
         macro = self.hh.printer.lookup_object('gcode_macro _MMU_CUT_TIP_VARS')
         capture = self.capture()
+        recorded = capture.read()['records'][0]['state']['macros']['_MMU_CUT_TIP_VARS']
+        for key in ('retract_length', 'pushback_length', 'rip_length'):
+            self.assertEqual(recorded[key], macro.variables[key])
         name, (_, sensor) = next(iter(mmu.sensor_manager.get_sensor_states(all_sensors=True).items()))
         sensor.runout_helper.sensor_enabled = not sensor.runout_helper.sensor_enabled
         macro.variables['blade_pos'] += 1

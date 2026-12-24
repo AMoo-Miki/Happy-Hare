@@ -161,8 +161,10 @@ class ToolHead:
         note_move = getattr(mq, 'note_toolhead_move', None)
         # The simulator lets a move take the time its speed implies (acceleration aside),
         # feeding the extruder along as it goes; elsewhere it is one step and no time.
+        # As in Klipper the speed is that of the travel, and of the extruder only when
+        # nothing else moves.
         if getattr(self.printer, 'harness_pace_toolhead', False) and mq is not None and speed > 0.:
-            shares = mq.pace_move(max(travel, abs(distance)) / speed, distance)
+            shares = mq.pace_move((travel if travel > 1e-9 else abs(distance)) / speed, distance)
         else:
             shares = (distance,)
         for share in shares:
@@ -179,20 +181,19 @@ class ToolHead:
         self.move(newpos, speed)
 
     def dwell(self, delay):
+        # Recorded, and waited only where the simulator paces toolhead moves: otherwise the
+        # virtual clock only moves when the harness advances it
         self.dwells.append(delay)
+        mq = self.printer.lookup_object('motion_queuing', None)
+        if getattr(self.printer, 'harness_pace_toolhead', False) and mq is not None:
+            for _ in mq.pace_move(delay, 0.):
+                pass
 
     def wait_moves(self):
         self.waits += 1
 
     def cmd_G4(self, gcmd):
-        # Recorded, and waited only where the simulator paces toolhead moves: otherwise the
-        # virtual clock only moves when the harness advances it
-        delay = gcmd.get_float('P', 0., minval=0.) / 1000.
-        self.dwell(delay)
-        mq = self.printer.lookup_object('motion_queuing', None)
-        if getattr(self.printer, 'harness_pace_toolhead', False) and mq is not None:
-            for _ in mq.pace_move(delay, 0.):
-                pass
+        self.dwell(gcmd.get_float('P', 0., minval=0.) / 1000.)
 
     def cmd_M400(self, gcmd):
         self.wait_moves()

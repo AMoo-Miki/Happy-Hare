@@ -4,6 +4,7 @@
 #   MMU_SHARED_TOOLHEAD - Currently not dynamically set
 #
 #   PARAM_TOOLHEAD_TYPE
+#   PARAM_TOOLHEAD_DISPLAY_NAME
 #   PARAM_TOOLHEAD
 #   PARAM_TOOLHEAD_EXTRUDER_TO_NOZZLE
 #   PARAM_TOOLHEAD_SENSOR_TO_NOZZLE
@@ -52,3 +53,9 @@ choice CHOICE_TOOLHEAD_TYPE
   endif
 
 endchoice
+
+# Prompt is in the "Toolhead sensors/settings" menu
+config PARAM_TOOLHEAD_DISPLAY_NAME
+  string
+  default "" if CHOICE_TOOLHEAD_TYPE_OTHER
+  default PARAM_TOOLHEAD_TYPE

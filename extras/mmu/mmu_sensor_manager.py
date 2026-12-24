@@ -21,6 +21,9 @@ from .mmu_sensor_utils import MmuRunoutHelper, MmuVirtualEndstopSensor
 
 
 class MmuSensorManager:
+
+    EVENT_QUEUED_AGE = 0.2 # Seconds after which an undelivered sensor event must have waited behind a command
+
     def __init__(self, mmu):
         self.mmu = mmu
         self.mmu_machine = mmu.mmu_machine
@@ -33,7 +36,7 @@ class MmuSensorManager:
         self.all_sensors_map = {}    # Map of all sensors on mmu_machine with fully qualified names
         self.unit_sensors = []       # Sensors on each mmu_unit without unit prefix ('unit0_'). List indexed by unit index
         self.gate_sensors = []       # Sensors on each gate with names stripped of gate suffix and unit prefix (indexed by gate index)
-        self.bypass_sensors_map = {} # Map of sensors when bypass is selected (likely just extruder and toolhead)
+        self.unit_toolhead_sensors = [] # Toolhead sensors of each mmu_unit (indexed by unit index)
         self.active_sensors_map = {} # Points to current version of gate_sensors (simple names). Resets on gate change
         self._suspended_sensors = [] # Exactly what suspend_sensor_events(True) touched, so restore matches
         self._suspend_depth = 0      # ...and how many nested blocks are holding it
@@ -45,7 +48,8 @@ class MmuSensorManager:
 
             sf_buffer = mmu_unit.buffer
             sf_buffer_name = sf_buffer.name if sf_buffer is not None else None
-            encoder = mmu_unit.encoder
+            # The unit's first encoder (not unit.encoder, which follows the selected gate)
+            encoder = mmu_unit.encoders[0] if mmu_unit.encoders else None
             encoder_name = encoder.name if encoder is not None else None
             sensor_defs = [
                 (mmu_unit.sensors.shared_exit_sensor, SENSOR_SHARED_EXIT, mmu_unit.name),
@@ -54,6 +58,10 @@ class MmuSensorManager:
                 (sf_buffer.proportional_sensor if sf_buffer else None, SENSOR_PROPORTIONAL, sf_buffer_name),
                 (encoder.endstop_sensor if encoder else None, SENSOR_ENCODER, encoder_name),
             ]
+            # The other encoders of a unit with one per gate: only under their own names, so
+            # they don't replace the unit's 'encoder'
+            other_encoders = [(e.endstop_sensor, SENSOR_ENCODER, e.name)
+                              for e in mmu_unit.encoders if e is not encoder]
 
             unit_sensors = collect_sensors([
                 (sensor, sensor_type)
@@ -62,7 +70,7 @@ class MmuSensorManager:
 
             prefixed_unit_sensors = collect_sensors([
                 (sensor, self.get_prefixed_sensor_name(sensor_type, name)) if sensor and name else (sensor, None)
-                for sensor, sensor_type, name in sensor_defs
+                for sensor, sensor_type, name in sensor_defs + other_encoders
             ])
 
             unit_toolhead_sensors = collect_sensors([
@@ -86,7 +94,7 @@ class MmuSensorManager:
                     (sf_buffer and mmu_unit.buffer.compression_sensor, SENSOR_COMPRESSION),
                     (sf_buffer and mmu_unit.buffer.tension_sensor, SENSOR_TENSION),
                     (sf_buffer and mmu_unit.buffer.proportional_sensor, SENSOR_PROPORTIONAL),
-                    (encoder and mmu_unit.encoder.endstop_sensor, SENSOR_ENCODER),
+                    (encoder and mmu_unit.encoder_for(gate).endstop_sensor, SENSOR_ENCODER),
                     (mmu_unit.sensors.shared_exit_sensor, SENSOR_SHARED_EXIT),
                 ])
                 gate_sensors.update(unit_toolhead_sensors)
@@ -113,16 +121,7 @@ class MmuSensorManager:
             unit_sensors.update(unit_toolhead_sensors)
             self.unit_sensors.append(unit_sensors)
 
-            if mmu_unit == self.mmu_machine.unit_with_bypass:
-                self.bypass_sensors_map.update(unit_toolhead_sensors)
-
-        # If bypass on type-A with shared exit then that would also be seen by bypass
-        unit_with_bypass = self.mmu_machine.unit_with_bypass
-        if unit_with_bypass is not None:
-            extra_bypass_sensors = collect_sensors([
-                (mmu_unit.sensors.shared_exit_sensor, SENSOR_SHARED_EXIT),
-            ])
-            self.bypass_sensors_map.update(extra_bypass_sensors)
+            self.unit_toolhead_sensors.append(unit_toolhead_sensors)
 
         self.mmu.printer.register_event_handler("mmu:gate_selected", self._handle_gate_selected)
         self.mmu.printer.register_event_handler("mmu:unit_selected", self._handle_unit_selected)
@@ -185,6 +184,20 @@ class MmuSensorManager:
 
         # Initialize with assumption of unit 0 selected
         self.active_sensors_map = self.unit_sensors[0]
+
+
+    @property
+    def bypass_sensors_map(self):
+        """
+        Sensors seen when the bypass is selected: the toolhead sensors of the unit whose
+        extruder it uses, even if that toolhead has none, and its owner's shared exit sensor.
+        Built on read because the owner changes when a bypass position is calibrated
+        """
+        sensors = dict(self.unit_toolhead_sensors[self.mmu_machine.get_mmu_unit_by_gate(TOOL_GATE_BYPASS).unit_index])
+        owner = self.mmu_machine.unit_with_bypass
+        if owner is not None and owner.sensors.shared_exit_sensor:
+            sensors[SENSOR_SHARED_EXIT] = owner.sensors.shared_exit_sensor
+        return sensors
 
 
     def _handle_gate_selected(self, gate, prev_gate):
@@ -330,12 +343,13 @@ class MmuSensorManager:
         return name.split(":", 1)[-1]
 
 
-    def get_qualified_endstop_name(self, endstop_name, mmu_unit=None):
+    def get_qualified_endstop_name(self, endstop_name, mmu_unit=None, gate=None):
         """
         Convert simple endstop name into fully qualified sensor based on context
         Harmless if name is already fully qualified
+        'gate' qualifies per-gate names for that gate rather than the selected one
         """
-        mmu_unit = mmu_unit or self.mmu.mmu_unit()
+        mmu_unit = mmu_unit or self.mmu.mmu_unit(gate)
 
         # These have form: "<unitName>:genericName"
         if endstop_name in [SENSOR_SHARED_EXIT]:
@@ -349,8 +363,9 @@ class MmuSensorManager:
 
         # These have form: "<encoderName>:genericName" (encoder is optional, may not be fitted)
         if endstop_name in [SENSOR_ENCODER]:
-            if mmu_unit.encoder:
-                return self.get_prefixed_sensor_name(endstop_name, mmu_unit.encoder.name)
+            encoder = mmu_unit.encoder if gate is None else mmu_unit.encoder_for(gate)
+            if encoder:
+                return self.get_prefixed_sensor_name(endstop_name, encoder.name)
             return endstop_name
 
         # These have form: "<toolheadName>:genericName"
@@ -358,8 +373,16 @@ class MmuSensorManager:
             return self.get_prefixed_sensor_name(endstop_name, mmu_unit.toolhead_wrapper.name)
 
         # These have form: "genericName_<gate#>"
-        if endstop_name in [SENSOR_ENTRY_PREFIX, SENSOR_EXIT_PREFIX, SENSOR_GEAR_TOUCH, SENSOR_NFC_PREFIX]:
-            return self.get_gate_sensor_name(endstop_name, self.mmu.gate_selected)
+        if gate is None: gate = self.mmu.gate_selected
+        if endstop_name in [SENSOR_ENTRY_PREFIX, SENSOR_EXIT_PREFIX, SENSOR_NFC_PREFIX]:
+            return self.get_gate_sensor_name(endstop_name, gate)
+
+        # Each gear stepper has its own touch endstop, so the config normally uses the generic
+        # name. Prefer "genericName_<gate#>" if that is what the gate's gear registered
+        if endstop_name == SENSOR_GEAR_TOUCH:
+            gate_name = self.get_gate_sensor_name(endstop_name, gate)
+            if self.mmu.drive(gate).mmu_gear_stepper.rail.has_endstop(gate_name):
+                return gate_name
 
         # Doesn't map or already a qualified name
         return endstop_name
@@ -389,7 +412,7 @@ class MmuSensorManager:
 
             # Encoder-based sensors (encoder is optional, may not be fitted)
             if generic in [SENSOR_ENCODER]:
-                if mmu_unit.encoder and prefix == mmu_unit.encoder.name:
+                if any(prefix == e.name for e in mmu_unit.encoders):
                     return generic
 
             # Toolhead-based sensors
@@ -547,6 +570,39 @@ class MmuSensorManager:
         return None
 
 
+    def event_was_queued(self, eventtime):
+        """
+        Return True if a sensor event waited behind another command before delivery.
+
+        The sensor may legitimately have changed again during that wait. An event
+        delivered promptly that already disagrees with its sensor is a bounce, as is
+        any change inside the debounce window.
+        """
+        threshold = max(self.EVENT_QUEUED_AGE, self.mmu.p.sensor_min_debounce_delay)
+        return self.mmu.reactor.monotonic() - eventtime > threshold
+
+
+    def log_ignored_event(self, event, name, queued, sensor_state):
+        """
+        Report an event that is being ignored because its sensor, now reading
+        sensor_state, no longer agrees with it.
+        """
+        if sensor_state is None:
+            self.mmu.log_assertion(
+                "%s handler suspects sensor malfunction on %s (cannot be read). Ignored"
+                % (event, name)
+            )
+            return
+        state = "still detects filament" if sensor_state else "no longer detects filament"
+        if queued:
+            self.mmu.log_debug("Ignoring stale %s on %s (%s)" % (event.lower(), name, state))
+        else:
+            self.mmu.log_warning(
+                "%s on %s ignored because the sensor changed back immediately (%s). "
+                "Possible switch bounce or noise" % (event, name, state)
+            )
+
+
     def check_gate_sensor(self, name, gate):
         """
         Return per-gate sensor state or None if unavailable/disabled.
@@ -608,12 +664,13 @@ class MmuSensorManager:
         return all(state is not False for state in sensors.values())
 
 
-    def check_any_sensors_in_path(self):
+    def check_any_sensors_in_path(self, exclude=None):
         """
         Return True if any sensor in the active filament path is triggered.
-        Excludes mmu entry sensors. Returns None if no sensors are available.
+        Excludes mmu entry sensors and the named sensor. Returns None if no sensors are available.
         """
         sensors = self.get_all_sensors_for_gate(self.mmu.gate_selected)
+        sensors.pop(exclude, None)
         if all(state is None for state in sensors.values()): return None
         return any(state is True for state in sensors.values())
 

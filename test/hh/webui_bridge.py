@@ -233,6 +233,9 @@ class WebUiBridge:
         self.console_support = ConsoleSupport(session)
         self.telemetry_stream = simulator_stream(session.mmu, self.console_support.telemetry_capture)
         self.restart_profile = None
+        # The interactive console has its own: how fast moves are shown, not their simulated time
+        self.set_realtime = lambda factor: self.session.set_pacing(factor)
+        self.realtime = lambda: self.session.pacing
         self.profile_name = ""
         self.uploads = tempfile.TemporaryDirectory(prefix="hh-console-")
         self._upload_root = None                  # The configuration directory the running session was booted from, if uploaded
@@ -437,8 +440,15 @@ class WebUiBridge:
     def has_pending_requests(self):
         return bool(self._deferred_requests or self.inbox.qsize())
 
+    # What runs a printer command, or changes the machine: these wait for the command under way to end.
+    # Everything else is answered at once, as Moonraker answers while Klipper is busy
+    COMMAND_METHODS = frozenset((
+        'printer.gcode.script', 'printer.print.pause', 'printer.print.resume', 'printer.print.cancel',
+        'printer.firmware_restart', 'sim.console.sensor', 'sim.console.restart', 'server.spoolman.proxy'))
+
     def service_during_move(self):
-        """Deliver completed moves and status changes without executing another printer command."""
+        """Answer what only reads, and deliver completed moves and status changes, without executing
+        another printer command: a client can connect and subscribe in the middle of one."""
         for _ in range(self.inbox.qsize()):
             try:
                 item = self.inbox.get_nowait()
@@ -448,10 +458,10 @@ class WebUiBridge:
                 method = json.loads(item[1]).get('method')
             except (ValueError, AttributeError):
                 method = None
-            if method in ('server.mmu.telemetry.subscribe', 'server.mmu.telemetry.ack', 'server.mmu.telemetry.unsubscribe'):
-                self._handle(*item)
-            else:
+            if method in self.COMMAND_METHODS:
                 self._deferred_requests.append(item)
+            else:
+                self._handle(*item)
         now = time.monotonic()
         self._pump_telemetry(now)
         self._pump_status(now)                    # as Moonraker does while a command runs
@@ -731,15 +741,33 @@ class WebUiBridge:
         return dict(connection_kind='simulator', profile=self.profile_name,
                     profiles=[dict(name=p.name, description=p.description) for p in CONSOLE_PROFILES],
                     units=[u.name for u in units], parameters=self.console_support.parameters(index),
-                    macro_parameters=self.console_support.macro_parameters())
+                    macro_parameters=self.console_support.macro_parameters(), realtime=self.realtime())
+
+    def rpc_sim_console_realtime(self, conn, params):
+        factor = params.get('factor')
+        if isinstance(factor, bool) or not isinstance(factor, (int, float)) or not 0 <= factor <= 1:
+            raise RpcError('Choose a factor from 0 (instant) to 1 (real time)')
+        return {'realtime': self.set_realtime(factor)}
 
     def rpc_sim_console_sensor(self, conn, params):
         name = params.get('name')
         sensors = self.session.mmu.sensor_manager.get_sensor_states(all_sensors=True)
-        if name not in sensors or not isinstance(params.get('enabled'), bool):
-            raise RpcError('Choose an available sensor and enabled state')
-        self.run_gcode('MMU_SENSORS SENSOR=%s ENABLE=%d' % (name, params['enabled']))
-        return {'enabled': bool(sensors[name][1].runout_helper.sensor_enabled)}
+        enabled, triggered, follow = params.get('enabled'), params.get('triggered'), params.get('follow')
+        if name not in sensors or not (isinstance(enabled, bool) or isinstance(triggered, bool) or follow is True):
+            raise RpcError('Choose an available sensor and an enabled or triggered state, or to follow the filament')
+        model = self.session.filament()
+        if isinstance(enabled, bool):
+            self.run_gcode('MMU_SENSORS SENSOR=%s ENABLE=%d' % (name, enabled))
+        if isinstance(triggered, bool):
+            # Held, as a stuck switch would be, until it is told to follow the filament again
+            model.force(name, triggered)
+            self.session.sensor(name).set(triggered)
+        elif follow is True:
+            model.release(name)
+            self.session.reactor.advance(0.)
+        helper = sensors[name][1].runout_helper
+        return {'enabled': bool(helper.sensor_enabled), 'triggered': bool(helper.filament_present),
+                'forced': name in model.forced}
 
     def rpc_sim_console_restart(self, conn, params):
         from test.hh.profiles import CONSOLE_PROFILES

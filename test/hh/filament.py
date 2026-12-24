@@ -137,18 +137,23 @@ class FilamentPath:
     def __init__(self, num_gates, layout=None, set_sensor=None,
                  tag_window=DEFAULT_TAG_WINDOW):
         self.num_gates = num_gates
+        # The bypass has the slot after the last gate: filament fed to the extruder by hand
+        self.bypass = num_gates
         self.layout = dict(DEFAULT_LAYOUT)
         if layout:
             self.layout.update(layout)
-        self.tip = [TIP_ABSENT] * num_gates
+        self.tip = [TIP_ABSENT] * (num_gates + 1)
         # -inf: filament runs back to an attached spool. exhaust() makes it finite.
-        self.tail = [float('-inf')] * num_gates
+        self.tail = [float('-inf')] * (num_gates + 1)
         # {unit name: (first_gate, num_gates)}, filled in by the Session. Empty means
         # single-unit, in which case gates_visible_to() falls back to every gate as before.
         self.units = {}
         # {unit name: {landmark: position}} for units whose geometry differs from `layout`
         self.unit_layout = {}
+        # gate -> (endstop landmark, distance) placing the encoder from a gate's configuration, or None
+        self.encoder_offset = None
         self.tags = {}                  # gate -> Tag
+        self.forced = {}                # sensor name -> state it is held in, whatever the filament does
         self.tag_window = tag_window
         self._set_sensor = set_sensor
         self.history = []               # [(gate, delta, reason)] for debugging
@@ -163,10 +168,37 @@ class FilamentPath:
         self._drive_mode = None
         self._set_buffer_value = None
         self._gripped = lambda gate: False
+        # gate -> (lo, hi): a jam the tip can't move past. The gear slips against it, so the
+        # filament (and an encoder on it) stops while the motor keeps turning
+        self.jams = {}
         self._extruder_position = lambda gate: self.layout['extruder_entry']
         self._nozzle_position = lambda gate: float('inf')
         self._residual_filament = lambda gate: 0.
-        self.unabsorbed = [0.] * num_gates
+        self.unabsorbed = [0.] * (num_gates + 1)
+        self.pulled = [0.] * (num_gates + 1)    # How far the gear has pulled a filament the extruder holds
+        self.taut = [0.] * (num_gates + 1)      # Tension left in a filament cut while the gear held it taut
+
+    def slot(self, gate):
+        """The model's index for one of Happy Hare's gates: the bypass (-2) has its own, no gate has none."""
+        if gate == -2:
+            return self.bypass
+        return gate if gate is not None and gate >= 0 else None
+
+    def hh_gate(self, slot):
+        """Happy Hare's gate for one of the model's."""
+        return -2 if slot == self.bypass else slot
+
+    def _feed_bypass(self, gate, delta):
+        """Nothing at the MMU feeds the bypass: a hand holds its filament up to the gears for a feed."""
+        if gate != self.bypass:
+            self.take_out_bypass()
+        elif delta > 0 and self.tip[gate] < self._extruder_position(gate):
+            self.tip[gate] = self._extruder_position(gate)
+
+    def take_out_bypass(self):
+        """A hand takes the unloaded bypass filament out before another gate is used."""
+        if self.tip[self.bypass] <= self._extruder_position(self.bypass):
+            self.tip[self.bypass] = TIP_ABSENT
 
     def configure_buffers(self, units, selected_gate=None, drive_mode=None, gripped=None):
         """Import the physical buffer travel configured for each MMU unit."""
@@ -228,6 +260,18 @@ class FilamentPath:
         return self
 
     # -- setup -------------------------------------------------------------
+    def jam(self, gate, ahead=None, behind=None):
+        """
+        Jam a gate's filament: it can't advance past `ahead` or retract past `behind`
+        (positions, as for the tip). The gear keeps turning but slips, as on a notched or
+        snagged filament. Clear with unjam().
+        """
+        self.jams[gate] = (float('-inf') if behind is None else behind,
+                           float('inf') if ahead is None else ahead)
+
+    def unjam(self, gate):
+        self.jams.pop(gate, None)
+
     def place(self, gate, position, sync=True):
         """Put a gate's filament tip at an absolute path position."""
         self.tip[gate] = float(position)
@@ -305,6 +349,9 @@ class FilamentPath:
 
     def landmark(self, key, gate=None):
         """Position of a layout landmark as the unit owning `gate` has it."""
+        placed = self.encoder_offset(gate) if key == 'mmu_encoder' and self.encoder_offset else None
+        if placed:
+            return self.landmark(placed[0], gate) + placed[1]
         if gate is not None:
             for unit, (first, count) in self.units.items():
                 if first <= gate < first + count:
@@ -379,7 +426,7 @@ class FilamentPath:
            one-unit machine, which is why it went unnoticed; `units` is populated by the
            Session and empty for a single-unit session, so behavior there is unchanged.
         3. Anything else (default:toolhead, and the extruder/compression sensors) is genuinely
-           printer-wide and sees every gate.
+           printer-wide and sees every gate. The toolhead's own sensors see the bypass as well.
         """
         gate = self.gate_of(name)
         if gate is not None:
@@ -389,10 +436,13 @@ class FilamentPath:
         if span is not None:
             first, count = span
             return range(first, first + count)
-        return range(self.num_gates)
+        toolhead = name.split(':')[-1] in ('extruder', 'toolhead')
+        return range(self.num_gates + 1 if toolhead else self.num_gates)
 
     def triggered(self, name, gate=None):
         """Would this sensor read triggered right now?"""
+        if name in self.forced:
+            return self.forced[name]
         if self.models_sensor(name):
             return self._buffer_triggered(name, gate)
         position = self.position(name)
@@ -406,6 +456,23 @@ class FilamentPath:
             return any(self.tail[g] <= position <= self.tip[g]
                        for g in self.gates_visible_to(name))
         return self.tail[target_gate] <= position <= self.tip[target_gate]
+
+    def force(self, name, state):
+        """
+        Hold a sensor in a state the filament does not give it, as a stuck switch would be, until
+        release(). Forcing it to what the filament gives it anyway holds nothing.
+        """
+        self.forced.pop(name, None)
+        if self.triggered(name) != bool(state):
+            self.forced[name] = bool(state)
+
+    def release(self, name=None, gate=None, sync=True):
+        """Let a sensor follow the filament again: the one named, a gate's own, or all of them."""
+        for held in list(self.forced):
+            if (name is None or held == name) and (gate is None or self.gate_of(held) == gate):
+                del self.forced[held]
+        if sync:
+            self.sync()
 
     def tag_detected(self, gate):
         reader_pos = self.layout.get('mmu_nfc')
@@ -435,7 +502,13 @@ class FilamentPath:
         """
         if not delta:
             return None
+        self._feed_bypass(gate, delta)
         direction = 1.0 if delta > 0 else -1.0
+        if gate in self.jams:
+            # A jammed filament only reaches what lies before the jam
+            lo, hi = self.jams[gate]
+            reach = (hi - self.tip[gate]) if direction > 0 else (self.tip[gate] - lo)
+            delta = direction * max(0., min(abs(delta), reach))
         best = None
         for name in names:
             if self.models_sensor(name):
@@ -561,10 +634,17 @@ class FilamentPath:
         """Move a gate's filament and push any resulting sensor changes into HH."""
         if not delta:
             return self.tip[gate]
+        self._feed_bypass(gate, delta)
         start_tip, start_tail = self.tip[gate], self.tail[gate]
         mode = motor_mode or self._motion_mode(gate, reason)
         buffered = any(gate in geometry['travel'] for geometry in self.buffers.values())
         held = self._gripped(gate) and mode == 'gear'
+        if gate in self.jams:
+            # A jammed filament only reaches what lies before the jam. Whatever drives it slips,
+            # so nothing past that moves: not the tail, and not a buffer
+            lo, hi = self.jams[gate]
+            delta = max(0., min(delta, hi - start_tip)) if delta > 0 else min(0., max(delta, lo - start_tip))
+        self.pulled[gate] = max(0., self.pulled[gate]-delta) if held else 0.
         moved = delta
         if not buffered:
             movement, moved = self._advance_unbuffered(gate, delta, mode)
@@ -576,8 +656,15 @@ class FilamentPath:
             takeup = 0.
             if mode == 'gear' and delta < 0 and not held and start_tip <= self._extruder_position(gate)+1e-6:
                 takeup = min(-delta, max(0., geometry['travel'][gate]+geometry['excess'][gate]-geometry['rest']))
-            self._advance_buffer(gate, delta, start_tip, mode)
-            movement = 0. if held else delta+takeup
+            returned = 0.
+            if mode == 'gear' and not held:
+                # Feeding returns the tension a cut left before the end moves; pulling starts afresh
+                returned = min(delta, self.taut[gate]) if delta > 0 else 0.
+                self.taut[gate] = self.taut[gate] - returned if delta > 0 else 0.
+                # The buffer takes up what is returned
+                self._set_buffer_travel(geometry, gate, geometry['travel'][gate]+geometry['excess'][gate]+returned)
+            self._advance_buffer(gate, delta-returned, start_tip, mode)
+            movement = 0. if held else delta+takeup-returned
             if mode == 'gear' and delta > 0 and not held:
                 movement = min(movement,max(0.,self._extruder_position(gate)-start_tip))
             self.tip[gate] += movement
@@ -594,6 +681,25 @@ class FilamentPath:
         for observe in self.observers:
             observe(gate, moved, start_tip, start_tail)
         return self.tip[gate]
+
+    def sever(self, gate, position):
+        """Cut the filament at a position. An end the extruder no longer holds keeps the tension the gear pulled."""
+        self.tip[gate] = position
+        if position < self._extruder_position(gate):
+            self.taut[gate] = self.pulled[gate]
+            if not any(gate in g['travel'] for g in self.buffers.values()):
+                self.unabsorbed[gate] = 0.
+        self.pulled[gate] = 0.
+        self.sync(gate)
+
+    def spring_back(self, gate, distance):
+        """Release some of a cut end's tension: the end, and any buffer, move back by it."""
+        self.taut[gate] -= distance
+        self.tip[gate] -= distance
+        geometry = next((g for g in self.buffers.values() if gate in g['travel']), None)
+        if geometry:
+            self._set_buffer_travel(geometry, gate, geometry['travel'][gate]+geometry['excess'][gate]+distance)
+        self.sync(gate)
 
     def _motion_mode(self, gate, reason):
         mode = self._drive_mode(gate) if self._drive_mode else 'gear'
@@ -617,6 +723,14 @@ class FilamentPath:
             self.unabsorbed[gate] += relative
             return (0. if mode == 'gear' else delta), delta
         entry = self._extruder_position(gate)
+        returned = 0.
+        if mode == 'gear':
+            # Feeding returns the tension before the end moves; pulling starts afresh
+            returned = min(delta, self.taut[gate]) if delta > 0 else 0.
+            self.taut[gate] = self.taut[gate] - returned if delta > 0 else 0.
+            delta -= returned
+            if not delta:
+                return 0., returned
         if mode == 'gear' and self.tail[gate] <= entry and self.tip[gate] <= entry:
             # Compression against stationary gears is released before withdrawing.
             stored = max(0., self.unabsorbed[gate]) if self.tip[gate] >= entry else 0.
@@ -627,9 +741,11 @@ class FilamentPath:
             else:
                 self.unabsorbed[gate] = 0.
                 movement = available
-            return movement, movement + self.unabsorbed[gate] - stored
+            return movement, returned + movement + self.unabsorbed[gate] - stored
         self.unabsorbed[gate] = 0.
-        return delta, delta
+        if mode == 'extruder' and delta > 0 and self.tip[gate] < entry:
+            return 0., 0.       # The extruder feeds nothing it does not hold
+        return delta, returned + delta
 
     def _advance_buffer(self, gate, delta, start_tip, mode):
         """Store relative gear/extruder travel in a buffer."""
@@ -668,15 +784,14 @@ class FilamentPath:
                     travel += delta
             elif mode == 'extruder' and contact:
                 travel -= delta
-            if not contact:
+            if not contact and not self.taut[gate]:
                 travel = geometry['rest']
             # Equal gear/extruder motion transports filament without changing the buffer.
             self._set_buffer_travel(geometry, gate, travel)
             if start_tip + delta < geometry['entry']:
                 contact = False
-                geometry['travel'][gate] = geometry['rest']
-                geometry['excess'][gate] = 0.
-                self.unabsorbed[gate] = 0.
+                if not self.taut[gate]:
+                    self._set_buffer_travel(geometry, gate, geometry['rest'])
             geometry['contact'][gate] = contact
 
     # -- pushing state into Happy Hare -------------------------------------

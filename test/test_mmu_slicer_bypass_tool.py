@@ -12,6 +12,7 @@
 
 import logging
 import unittest
+from unittest import mock
 
 from test.hh import profiles, session
 
@@ -199,11 +200,12 @@ class TestDefaultIsUnchanged(SlicerBypassCase):
         self.gcode('MMU_BYPASS_CLEAR')
         self.assertEqual(self.hh.errors, [])
 
-    def test_recover_keeps_its_sensor_inference_for_the_bypass(self):
+    def test_recover_from_the_entry_sensor_alone_does_not_claim_a_load(self):
+        # Only filament at the entry sensor: it can't show that the nozzle was reached
         self.load_bypass()
         self.mmu.set_filament_pos_state(FILAMENT_POS_UNLOADED, silent=True)
         self.gcode('MMU_RECOVER', settle=1.0)
-        self.assertEqual(self.mmu.filament_pos, FILAMENT_POS_LOADED)
+        self.assertEqual(self.mmu.filament_pos, FILAMENT_POS_UNLOADED)
 
     def test_recover_does_not_change_another_gate_when_the_bypass_is_selected(self):
         # The bypass is gate -2, and gate_status[-2] is gate 2 on a 4-gate unit. (set_gate_status() already ignores a
@@ -2464,13 +2466,13 @@ class TestRound3Guards(SlicerBypassCase):
         self.assertFalse(suggests)
 
     def test_the_option_is_refused_without_a_bypass_unit(self):
-        self.mmu.mmu_machine.unit_with_bypass = None
-        self.assertEqual(self.mmu.refresh_bypass_tool(), -1)
+        with mock.patch.object(type(self.mmu.mmu_machine), 'unit_with_bypass', None):
+            self.assertEqual(self.mmu.refresh_bypass_tool(), -1)
         self.logged_startup_problem('bypass')
 
     def test_the_option_is_refused_when_the_entry_sensor_is_not_on_the_bypass(self):
-        self.mmu.sensor_manager.bypass_sensors_map.pop('extruder')
-        self.assertEqual(self.mmu.refresh_bypass_tool(), -1)
+        with mock.patch.object(type(self.mmu.sensor_manager), 'bypass_sensors_map', {}):
+            self.assertEqual(self.mmu.refresh_bypass_tool(), -1)
         self.logged_startup_problem('entry sensor')
 
     def test_a_gate_only_user_is_not_vetoed_by_a_disabled_entry_sensor(self):

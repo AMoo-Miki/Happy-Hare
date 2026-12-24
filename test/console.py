@@ -36,6 +36,7 @@ import select
 import shutil
 import sys
 import tempfile
+import textwrap
 import time
 import types
 
@@ -81,7 +82,7 @@ except Exception:                                   # pragma: no cover - Windows
 TIP_AT_GATE = -40.0
 DEFAULT_TEMP = 220
 DEFAULT_PROFILE = 'ercf_vvd'
-BUILD_VOLUME = ((0., 0., 0.), (350., 350., 340.))   # Simulated travel of the toolhead
+BUILD_VOLUME = ((-2., -2., 0.), (350., 350., 340.)) # Simulated travel of the toolhead
 START_POSITION = (175., 175., 10.)
 PORT_ATTEMPTS = 20                              # Ports tried from the default when it is busy
 SERVE_EXAMPLE = "make console ARGS='--profile boxturtle2_ercf --serve 7131 --serve-host 0.0.0.0'"
@@ -205,17 +206,20 @@ def _sgr_state(text, cur_fg='', bold=False):
     html_to_ansi(), which maps <span style="color:#..."> and <b> and nothing else.
     """
     for code in _SGR.findall(text):
-        if code in ('0', ''):
-            cur_fg, bold = '', False
-        elif code == '39':
-            cur_fg = ''
-        elif code == '22':
-            bold = False
-        elif code == '1':
-            bold = True
-        elif code.startswith('38;') or (code.isdigit() and (
-                30 <= int(code) <= 37 or 90 <= int(code) <= 97)):
+        if code.startswith('38;'):
             cur_fg = '\033[%sm' % code
+            continue
+        for part in code.split(';'):
+            if part in ('0', ''):
+                cur_fg, bold = '', False
+            elif part == '39':
+                cur_fg = ''
+            elif part == '22':
+                bold = False
+            elif part == '1':
+                bold = True
+            elif part.isdigit() and (30 <= int(part) <= 37 or 90 <= int(part) <= 97):
+                cur_fg = '\033[%sm' % part
     return cur_fg, bold
 
 
@@ -593,7 +597,12 @@ class Console:
             self.hh.printer.add_object('fan', types.SimpleNamespace(get_status=lambda eventtime=None: {'speed': 0.}))
         # These bodies are toolhead moves: paced, each takes the time its own speeds give it
         self.hh.printer.harness_pace_toolhead = True
+        # Heaters take time to get to temperature, and cool when off
+        self.hh.printer.harness_thermal = True
+        self.cut_rng = random.Random((a.seed or 0) + 5)
+        self.cut_fresh = False
         self.cutter_telemetry_unsubscribe = self.hh.mmu.movement_telemetry.subscribe(self._on_cutter_telemetry)
+        self.hh.printer.harness_filament.encoder_offset = self._encoder_offset
 
 
         if a.trace:
@@ -648,6 +657,8 @@ class Console:
         # Without this HH auto-heats and reports it through log_error, which lands in the
         # error list and makes a clean session look dirty (bootstrap.py:464).
         self.hh.heat_extruder(a.temp)
+        # A command that pauses lets the clock run, as its moves do
+        self.hh.reactor.sys_pause_hook = self._pause_in_command
 
         # A live fake Moonraker + Spoolman, seeded to agree with the primed gate map. Without
         # it every call Happy Hare makes to Moonraker goes into the void, so an NFC read ends
@@ -670,10 +681,9 @@ class Console:
             self._start_bridge(API_PORT if a.serve is None else a.serve, explicit=a.serve is not None)
 
         # LAST, so startup itself stays instant no matter what pacing is asked for - preloading
-        # 13 gates at --pace 1 would otherwise cost minutes of virtual time before the first
-        # prompt. /pace changes it live.
-        if a.pace:
-            self.hh.set_pacing(a.pace, wall=self._wall_pacing())
+        # 13 gates in simulated time would otherwise cost minutes of virtual time before the first
+        # prompt. /realtime changes it live.
+        self._apply_realtime()
 
         # Walk past effect_initialized, the 8s unit-wide flash bootup leaves running - UNLESS
         # the clock is about to run live, in which case let it play out for real instead: that
@@ -731,8 +741,30 @@ class Console:
                                   'Choose one with --serve PORT.' % (port, self.bridge.port))
         self.bridge_error = None
         self.bridge.restart_profile = self._restart_for_web
+        self.bridge.set_realtime = self._realtime_for_web
+        self.bridge.realtime = lambda: self.args.realtime
         self.bridge.profile_name = str(self.args.profile)
         self._install_pace_observer()
+
+    def _realtime_for_web(self, factor):
+        return self._set_realtime(factor)
+
+    def _set_realtime(self, factor):
+        self.args.realtime = min(1., max(0., float(factor)))   # A restart keeps it
+        self._apply_realtime()
+        return self.args.realtime
+
+    def _apply_realtime(self):
+        """
+        A move always takes its full simulated time, unless that is turned off; realtime is the
+        share of it that is also waited for, where somebody is watching.
+        """
+        if self.args.no_sim_time:
+            self.hh.set_pacing(0.)
+            return
+        watched = self._wall_pacing() * self.args.realtime
+        # callbacks: _finish_event_moves() runs them on
+        self.hh.set_pacing(1., wall=watched, slices=None if watched else 1, callbacks=True)
 
     def _restart_for_web(self, profile):
         bridge, previous = self.bridge, self.args.profile
@@ -790,7 +822,7 @@ class Console:
                   '  VUE_APP_HOSTNAME=%s VUE_APP_PORT=%d npx vite serve\n'
                   'A built Mainsail or Fluidd: add a printer at %s:%d in its connection '
                   'dialog.\n'
-                  'Then /print start, /exhaust 1 and MMU_CHANGE_TOOL TOOL=1 make a pause '
+                  'Then /print start, /runout 1 and MMU_CHANGE_TOOL TOOL=1 make a pause '
                   'dialog appear.' % (host, port, host, port))
         self.info('Another port or address, when starting:\n  %s' % SERVE_EXAMPLE)
 
@@ -808,28 +840,47 @@ class Console:
         """Run what the web UI has asked for, from under the prompt."""
         if self.bridge is None or not (self.bridge.has_pending_requests() or self.bridge.clients):
             return
+        mark = len(self.sink)
         if self.bridge.has_pending_requests():
             self._reprint(self.bridge.service)
         else:
-            self.bridge.service()                   # nothing to print, just the status push
+            self.bridge.service()                   # just the status push
+        # What an event said as it started, when serving the UI let it fall due
+        if len(self.sink) > max(mark, self._printed):
+            self._reprint(lambda: self._drain(mark))
 
     @staticmethod
     def _run_macro_body(macro, gcmd):
         macro.run_body(gcmd)
 
+    def _encoder_offset(self, gate):
+        # The encoder sits where the configuration says it is from the gate endstop
+        params = self.hh.mmu.mmu_unit(gate).p
+        if params.gate_homing_endstop in ('mmu_shared_exit', 'mmu_exit'):
+            return params.gate_homing_endstop, params.gate_endstop_to_encoder
+        return None
+
     def _on_cutter_telemetry(self, record):
         # Only the simulator changes geometry. The real command merely emits an
         # ordered annotation and never waits for or modifies printer movement.
-        if record['event'] != 'cut' or record.get('cutter') != 'toolhead':
+        if record['event'] not in ('cut', 'release') or record.get('cutter') != 'toolhead':
             return
         blade = record.get('blade_pos')
         gate = record['gate']
         if blade is None or gate < 0:
             return
         model = self.hh.printer.harness_filament
+        if record['event'] == 'release':
+            # Freed by the blade, the end springs back by some of the tension: friction decides how much
+            if self.cut_fresh:
+                model.spring_back(gate, round(self.cut_rng.uniform(0., model.taut[gate]), 1))
+            self.cut_fresh = False
+            return
         # Severing changes only the attached endpoint, not encoder/buffer travel.
-        model.tip[gate] = min(model.tip[gate], model._nozzle_position(gate)-blade)
-        model.sync(gate)
+        cut_at = model._nozzle_position(gate)-blade
+        if model.tip[gate] > cut_at:
+            model.sever(gate, cut_at)
+            self.cut_fresh = True
 
     def _weathered_gate_status(self):
         """
@@ -1049,6 +1100,7 @@ class Console:
         # skips its clock assignment, so this also repairs a mid-flight clock.
         try:
             self.hh.reactor.advance(0.)
+            self._finish_event_moves()
         except Exception as exc:                    # noqa: BLE001
             print(error_line('reactor: %s' % exc, self.color))
             if self.bridge is not None:
@@ -1160,6 +1212,14 @@ class Console:
                 self.hh.run_gcode('%s GATE=%d SPOOLID=%d QUIET=1' % (command, spool['gate'], sid))
                 self._settle_moonraker()
         self._settle_moonraker()
+        # With no Spoolman to give the weights, a new spool id leaves them unknown: the primed ones stand
+        mmu = self.hh.mmu
+        if mmu.p.spoolman_support == SPOOLMAN_OFF:
+            for spool in self._library_gates:
+                gate = spool['gate']
+                mmu.gate_maps.gate_initial_weight[gate] = mmu.p.default_gate_initial_weight[gate]
+                mmu.gate_maps.gate_remaining_weight[gate] = mmu.p.default_gate_remaining_weight[gate]
+            mmu.gate_maps.persist_gate_map()
 
     def _settle_moonraker(self):
         """
@@ -1264,7 +1324,7 @@ class Console:
         # be a row of noise on every prompt. Shown next to the clock because that is the
         # field it explains: with this present, t= moves during an operation.
         if self.hh.pacing:
-            extra.append('realtime=%g%%' % (self.hh.pacing * 100.))
+            extra.append('realtime=%s' % self._realtime_speed())
         out.append('  ' + '  '.join(extra))
         if mmu.is_mmu_paused():
             # Read the reason from status, not psm.reason_for_pause, which persists after
@@ -1356,8 +1416,8 @@ class Console:
     def _landmarks(self):
         """[(landmark, label)] in path order, one entry per distinct position."""
         by_pos = {}
-        for name, pos in self.fil.layout.items():
-            by_pos.setdefault(pos, []).append(name)
+        for name in self.fil.layout:
+            by_pos.setdefault(self.fil.landmark(name), []).append(name)
         return [(by_pos[pos][0],
                  '/'.join(sorted(self._LANDMARK_LABEL.get(name, name) for name in by_pos[pos])))
                 for pos in sorted(by_pos)]
@@ -1629,63 +1689,96 @@ class Console:
     ##### Meta-commands #####
     #########################
 
+    # (group, ((usage, summary, detail or None), ...)). /help prints the summaries;
+    # /help NAME adds the detail. Usage errors quote the same usage - see _usage()
     META_HELP = (
-        ('/advance N', 'advance virtual time N seconds (alias /wait)'),
-        ('/live [on|off]', 'let the clock run while you sit at the prompt; off is the '
-                           'reproducible mode (no argument toggles)'),
-        ('/vars [mmu|machine|file]',
-         'get_status() of the mmu and mmu_machine objects, or the saved mmu_vars.cfg'),
-        ('/s [N], /scroll [N]', 'scroll back through the log, opening N rows up. '
-                                'Arrows or j/k a line, b/f a page, g/G the ends, esc to exit'),
-        ('/redraw', 'repaint the whole screen, log and all - the display is corrupted'),
-        ('/clear', 'as /redraw, but empty the log rather than repaint it'),
-        ('/sensors', 'sensor table (also: MMU_SENSORS)'),
-        ('/sensor NAME on|off|enable|disable',
-         'on/off drives the switch; enable/disable makes HH ignore it entirely'),
-        ('/buffer [NAME] [RANGE=mm] [MAXRANGE=mm] [SPRING=none|tension|neutral|compression]',
-         'show or change a sync-feedback buffer (by object name; NAME may be omitted if there is one)'),
-        ('/encoder [NAME] [RESOLUTION=mm] [DESIRED_HEADROOM=mm] [DETECTION_LENGTH=mm] ...',
-         'show or change an encoder\'s runtime numeric settings; /encoder NAME lists them'),
-        ('/place GATE [POS]', 'put a filament tip at POS mm (default %g)' % TIP_AT_GATE),
-        ('/insert GATE [POS]', 'place filament and fire its entry-sensor callback'),
-        ('/remove GATE', 'remove that gate\'s filament and clear its path sensors'),
-        ('/preload GATE', 'place then MMU_PRELOAD that gate'),
-        ('/exhaust GATE', 'give the filament a finite tail - this is what a runout IS'),
-        ('/filament', 'per-gate tip/tail description'),
-        ('/selector [POS|gate N|home|end] [UNIT=n]',
-         'where the selector carriage physically is - set it as you would by hand'),
-        ('/heat [TEMP]', 'set the extruder temperature'),
-        ('/web', 'where the web API is and how to point Mainsail or Fluidd at it'),
-        ('/print [start|end]', 'act as a print in progress (or finished), so an error pauses it'),
-        ('/print job [FILE]', 'play a G-code print job: the built-in test job, or FILE as '
-                              'written. A pause holds it; /print resume or /print cancel'),
-        ('/pace [FACTOR]', 'how much of each move\'s real duration to spend: 0=instant '
-                           '(default), 0.5=twice as fast as real, 1=real time '
-                           '(alias /realtime)'),
-        ('/timestamp [on|off]', 'stamp MMU output with the virtual clock (no argument '
-                                'toggles)'),
-        ('/trace 0-3', "Happy Hare's own log_level, 3 = full narration"),
-        ('/tag [UID [GATE|UNIT]]',
-         'present an NFC tag: a GATE puts it on that gate\'s filament, a UNIT holds it '
-         'on that unit\'s shared reader ("off" takes it away again). No argument lists '
-         'the readers and the UIDs the simulated Spoolman knows - e.g. '
-         '"/tag BADCAFE005 unit0" resolves to a real spool'),
-        ('/td1 [TD [COLOR]] [WHERE]',
-         'present filament measuring TD to a TD-1 scanner, or off|unplug|plug|fail '
-         'instead. WHERE is a gate or USB serial; bare /td1 reports every scanner. '
-         'An in-path scanner reads the filament loaded past it unasked; presenting '
-         'overrides that until "off"'),
-        ('/header [GROUPS]', 'set header groups: %s, or "all"/"off"' % ','.join(GROUPS)),
-        ('/log [N]', 'path to mmu.log and its last N lines (default 20)'),
-        ('/errors', 'every error message this session'),
-        ('/reset', 'rebuild the simulator in this profile\'s startup state'),
-        ('/help', 'this list'),
-        ('/quit', 'exit (also Ctrl-D)'),
+        ('Filament', (
+            ('/insert GATE', 'push a filament into the gate, as a user would',
+             'The entry sensor fires, so Happy Hare preloads the gate if it is set to. With '
+             'the clock stopped, /advance 1 first if it follows a /remove or /runout: the '
+             'sensor ignores a second event inside its debounce delay.'),
+            ('/remove GATE', 'pull the filament out of the gate', None),
+            ('/runout GATE', 'the spool runs out: the filament ends just past the gate sensor',
+             None),
+            ('/place GATE POS|out', 'move the filament tip without Happy Hare noticing',
+             'POS is mm along the filament path (%g is just inside the gate); "out" takes '
+             'the filament away. No sensor callback fires, so this sets up a state Happy '
+             'Hare does not know about.' % TIP_AT_GATE),
+            ('/filament', 'where each gate\'s filament tip and tail are', None),
+        )),
+        ('Spool identification', (
+            ('/tag [UID [GATE|UNIT]]', 'present an NFC tag to a gate\'s or a unit\'s reader',
+             'A GATE puts the tag on that gate\'s filament; a UNIT holds it on that unit\'s '
+             'shared reader ("off" takes it away again). No argument lists the readers and '
+             'the UIDs the simulated Spoolman knows - e.g. "/tag BADCAFE005 unit0" resolves '
+             'to a real spool.'),
+            ('/td1 [TD [COLOR]] [WHERE]', 'present filament to a TD-1 scanner',
+             'Presents filament measuring TD, or give off|unplug|plug|fail instead. WHERE is '
+             'a gate or USB serial; bare /td1 reports every scanner. An in-path scanner '
+             'reads the filament loaded past it unasked; presenting overrides that until '
+             '"off".'),
+        )),
+        ('Hardware', (
+            ('/sensor NAME on|off|auto|enable|disable', 'hold a switch on or off, or make Happy Hare ignore it',
+             'on/off drives the switch; enable/disable makes Happy Hare treat the sensor as '
+             'not fitted.'),
+            ('/selector [POS|gate N|home|end] [UNIT=n]',
+             'show or move the selector carriage by hand', None),
+            ('/buffer [NAME] [KEY=value ...]', 'show or change a sync-feedback buffer',
+             'RANGE=mm MAXRANGE=mm SPRING=none|tension|neutral|compression. NAME is the '
+             'object name and may be omitted if there is only one.'),
+            ('/encoder [NAME] [KEY=value ...]', 'show or change an encoder\'s settings',
+             'RESOLUTION=mm DESIRED_HEADROOM=mm DETECTION_LENGTH=mm ... - /encoder NAME lists '
+             'them all. NAME may be omitted if there is only one.'),
+        )),
+        ('Printing', (
+            ('/print start|end', 'act as a print in progress, so an error pauses it', None),
+            ('/print job [FILE]', 'play a G-code print job: the built-in one, or FILE',
+             'A pause holds the job until /print resume or /print cancel.'),
+            ('/print resume|cancel', 'continue or abandon a held job', None),
+        )),
+        ('Clock', (
+            ('/advance [N]', 'move the virtual clock on N seconds (default 1)', None),
+            ('/live [on|off]', 'run the clock while you sit at the prompt',
+             'Off is the reproducible mode. No argument toggles.'),
+            ('/realtime [FACTOR]', 'how fast moves are shown: the share of their time waited for',
+             '0 is instant, 0.1 ten times faster than real, 1 real time (the default). '
+             'Simulated time is unaffected.'),
+            ('/timestamp [on|off]', 'stamp output with the virtual clock',
+             'No argument toggles.'),
+        )),
+        ('Inspect', (
+            ('/vars [mmu|machine|file]', 'status of the mmu objects, or the saved mmu_vars.cfg',
+             None),
+            ('/log [N]', 'path to mmu.log and its last N lines (default 20)', None),
+            ('/errors', 'every error message this session', None),
+            ('/web', 'where the web API is and how to connect Mainsail or Fluidd', None),
+        )),
+        ('Screen and session', (
+            ('/header [GROUPS]', 'choose the header groups, or all / off',
+             'Groups: %s.' % ', '.join(GROUPS)),
+            ('/scroll [N]', 'scroll back through the log',
+             'Opens N rows up. Arrows or j/k move a line, b/f a page, g/G to the ends, esc '
+             'exits.'),
+            ('/redraw', 'repaint the screen if the display is corrupted', None),
+            ('/clear', 'repaint the screen and empty the log', None),
+            ('/reset', 'restart the simulator in this profile\'s startup state', None),
+            ('/help [NAME]', 'this list, or one command in full', None),
+            ('/quit', 'exit (also Ctrl-D)', None),
+        )),
     )
 
-    # Beside META_HELP rather than inside meta(), so /help coverage can check both
-    META_ALIASES = {'wait': 'advance', 'q': 'quit', 'h': 'help', 's': 'scroll',
-                    'realtime': 'pace', 'td': 'td1'}
+    META_ALIASES = {'s': 'scroll', 'h': 'help', 'q': 'quit', 'pace': 'realtime'}
+    HELP_COLUMN = 36                                # /help summaries start here when narrow
+
+    @classmethod
+    def _help_entries(cls, name=None):
+        """Every (usage, summary, detail), or only those of the command called name."""
+        return [entry for _, entries in cls.META_HELP for entry in entries
+                if name is None or entry[0].split()[0] == '/' + name]
+
+    def _usage(self, name):
+        return ValueError('usage: ' + ', or '.join(e[0] for e in self._help_entries(name)))
 
     def meta(self, line):
         self.meta_line = line                       # /scroll needs its arguments unsplit
@@ -1693,24 +1786,64 @@ class Console:
         if not parts:
             return
         name, rest = parts[0].lower(), parts[1:]
+        name = self.META_ALIASES.get(name, name)
         fn = getattr(self, '_meta_' + name, None)
-        if fn is None:
-            alias = self.META_ALIASES.get(name)
-            fn = getattr(self, '_meta_' + alias) if alias else None
         if fn is None:
             print(paint('?? unknown meta-command /%s (try /help)' % name, '33', self.color))
             return
         try:
             fn(rest)
+            mark = len(self.sink)
+            self._finish_event_moves()
+            self._drain(mark)
         except Exception as exc:                    # noqa: BLE001
             print(error_line('/%s: %s' % (name, exc), self.color))
 
+    def _help_usage(self, usage):
+        """The usage as /help shows it, with any alias after it."""
+        command = usage.split()[0][1:]
+        aliases = sorted(a for a, target in self.META_ALIASES.items() if target == command)
+        if aliases and usage == self._help_entries(command)[0][0]:
+            usage += '  (%s)' % ', '.join('/' + a for a in aliases)
+        return usage
+
     def _meta_help(self, args):
-        print('Meta-commands:')
-        for name, desc in self.META_HELP:
-            print('  %-22s %s' % (name, desc))
-        print('\nEverything else is sent to the MMU as G-code. MMU_HELP lists Happy Hare\'s\n'
-              'commands, and any of them accepts HELP=1 for its own parameters.')
+        width = shutil.get_terminal_size((100, 24)).columns
+        if args:
+            name = args[0].lstrip('/').lower()
+            name = self.META_ALIASES.get(name, name)
+            entries = self._help_entries(name)
+            if not entries:
+                raise ValueError('no meta-command /%s' % name)
+            for usage, summary, detail in entries:
+                print(paint('  ' + self._help_usage(usage), '1', self.color))
+                for text in (summary[0].upper() + summary[1:] + '.', detail):
+                    if text:
+                        print(textwrap.fill(text, max(width, 40), initial_indent='    ',
+                                            subsequent_indent='    '))
+            return
+        # One aligned column where every summary fits beside the longest usage; on a
+        # narrower terminal the few long usages take a line of their own instead
+        entries = self._help_entries()
+        column = 2 + max(len(self._help_usage(e[0])) for e in entries) + 2
+        if column + max(len(e[1]) for e in entries) > width:
+            column = min(column, self.HELP_COLUMN)
+        for group, entries in self.META_HELP:
+            print(paint(group, '1', self.color))
+            for usage, summary, _ in entries:
+                usage = self._help_usage(usage)
+                lines = textwrap.wrap(summary, max(width - column, 20))
+                if len(usage) > column - 4:
+                    print('  ' + usage)
+                    lines.insert(0, '')
+                else:
+                    print('  %-*s%s' % (column - 2, usage, lines[0]))
+                for more in lines[1:]:
+                    print(' ' * column + more)
+        print('\n/help NAME shows one command in full.\n'
+              'Everything else is sent to the MMU as G-code. MMU_HELP lists Happy Hare\'s\n'
+              'commands, and any of them accepts HELP=1 for its own parameters. M109 S240 heats\n'
+              'the extruder; MMU_TEST_CONFIG log_level=N sets the console log level.')
 
     def _meta_quit(self, args):
         self.running = False
@@ -1734,6 +1867,34 @@ class Console:
             # banks up, to be delivered in one burst by the next command
             self._settle_moonraker()
             left -= step
+
+    def _event_moves_parked(self):
+        parked = getattr(self.hh.printer, 'harness_pace_parked', 0)
+        return type(parked) is int and parked > 0
+
+    def _finish_event_moves(self):
+        """
+        Run the clock on until what a sensor event started has made its moves: a preload begins
+        in a reactor callback, where each move waits for its time and nothing else advances it.
+        Watched, it is shown at the realtime speed.
+        """
+        printer = self.hh.printer
+        watched = self.hh.pacing_wall
+        step = printer.lookup_object('motion_queuing').PACE_TICK if watched else 1.
+        observer = getattr(printer, 'harness_pace_observer', None)
+        deadline = time.monotonic()
+        while self._event_moves_parked():
+            self.hh.reactor.advance(step)
+            self._settle_moonraker()
+            if watched:
+                if observer is not None:
+                    observer()
+                deadline += step * watched
+                time.sleep(max(0., deadline - time.monotonic()))
+
+    def _pause_in_command(self, duration):
+        for _ in self.hh.printer.lookup_object('motion_queuing').pace_move(duration, 0.):
+            pass
 
     def _idle_clock(self, active=False):
         """
@@ -1774,7 +1935,7 @@ class Console:
     def _meta_reset(self, args, show_banner=True):
         """Discard all simulated machine state and boot the selected profile afresh."""
         if args:
-            raise ValueError('usage: /reset')
+            raise self._usage('reset')
         self.close()
         self.fil = None
         self.startup_output = []
@@ -1884,7 +2045,7 @@ class Console:
         """
         want = args[0].lower() if args else None
         if want not in (None, 'mmu', 'machine', 'file'):
-            raise ValueError("usage: /vars [mmu|machine|file]")
+            raise self._usage('vars')
         if want == 'file':
             return self._dump_mmu_vars()
         if want in (None, 'mmu'):
@@ -1973,22 +2134,19 @@ class Console:
         axis.place(target)
         print('    %s' % axis.describe())
 
-    def _meta_sensors(self, args):
-        self.run_command('MMU_SENSORS')
-
-    _SENSOR_ACTIONS = ('on', 'off', 'enable', 'disable')
+    _SENSOR_ACTIONS = ('on', 'off', 'auto', 'enable', 'disable')
 
     def _meta_sensor(self, args):
         """
-        on/off drives the switch through its real button callback. enable/disable flips
+        on/off drives the switch through its real button callback and holds it there, as a stuck
+        switch would be, until 'auto' lets it follow the filament again. enable/disable flips
         runout_helper.sensor_enabled, which is exactly what Happy Hare's own ENABLE= does
         (extras/mmu/mmu_sensor_utils.py:267): a disabled sensor reports None instead of
         True/False and HH stops acting on it - the closest thing to "not fitted".
         """
-        if not args:
-            raise ValueError('usage: /sensor NAME on|off|enable|disable')
-        name = args[0]
-        action = args[1].lower() if len(args) > 1 else 'on'
+        if len(args) != 2:
+            raise self._usage('sensor')
+        name, action = args[0], args[1].lower()
         action = {'1': 'on', 'true': 'on', '0': 'off', 'false': 'off'}.get(action, action)
         if action not in self._SENSOR_ACTIONS:
             raise ValueError('unknown action %r; use %s'
@@ -1996,7 +2154,11 @@ class Console:
         handle = self.hh.sensor(name)       # raises helpfully if unknown or ambiguous
         mark = len(self.sink)
         if action in ('on', 'off'):
+            self.fil.force(handle.name, action == 'on')
             handle.set(action == 'on')
+        elif action == 'auto':
+            self.fil.release(handle.name)
+            self.hh.reactor.advance(0.)
         else:
             handle.sensor.runout_helper.sensor_enabled = (action == 'enable')
             self.hh.reactor.advance(0.)
@@ -2123,54 +2285,74 @@ class Console:
         for key in self._ENCODER_SETTINGS:
             print('      %-20s %g' % (key.upper(), getattr(encoder, key)))
 
-    def _meta_place(self, args):
-        gate = int(args[0])
-        pos = float(args[1]) if len(args) > 1 else TIP_AT_GATE
-        self.fil.refill(gate, sync=False)
-        self.hh.place_filament(gate, position=pos)
-
-    def _meta_insert(self, args):
-        if not 1 <= len(args) <= 2:
-            raise ValueError('usage: /insert GATE [POS]')
-        gate = int(args[0])
+    def _gate_argument(self, name, args, count=1):
+        if len(args) != count:
+            raise self._usage(name)
+        try:
+            gate = int(args[0])
+        except ValueError:
+            raise self._usage(name) from None
         if not 0 <= gate < self.hh.mmu.num_gates:
             raise ValueError('gate must be between 0 and %d' % (self.hh.mmu.num_gates - 1))
-        pos = float(args[1]) if len(args) > 1 else TIP_AT_GATE
+        return gate
+
+    def _meta_insert(self, args):
+        gate = self._gate_argument('insert', args)
         mark = len(self.sink)
+        self.fil.release(gate=gate, sync=False)
         self.fil.refill(gate, sync=False)
-        self.hh.place_filament(gate, position=pos, quiet=False)
+        self._replace_used_up_spool(gate)
+        self.hh.place_filament(gate, position=TIP_AT_GATE, quiet=False)
         self._settle_moonraker()
         self._drain(mark)
 
+    def _replace_used_up_spool(self, gate):
+        """A used up spool is replaced by one of some weight, unless Spoolman keeps its weight."""
+        mmu = self.hh.mmu
+        maps = mmu.gate_maps
+        initial = maps.gate_initial_weight[gate]
+        if maps.gate_remaining_weight[gate] != 0 or initial <= 0:
+            return
+        if mmu.p.spoolman_support != SPOOLMAN_OFF and maps.gate_spool_id[gate] > 0:
+            return
+        # Set as prime_gate_map() does: with Spoolman 'pull', MMU_GATE_MAP refuses a weight
+        rng = random.Random((self.args.seed or 0) + 5 + gate)
+        maps.gate_remaining_weight[gate] = rng.randint(min(100, initial), initial)
+        maps.persist_gate_map()
+
     def _meta_remove(self, args):
-        if len(args) != 1:
-            raise ValueError('usage: /remove GATE')
-        gate = int(args[0])
-        if not 0 <= gate < self.hh.mmu.num_gates:
-            raise ValueError('gate must be between 0 and %d' % (self.hh.mmu.num_gates - 1))
-        with self.hh.quiet_sensors():
-            # A later /place represents a newly inserted spool-backed strand, even if this
-            # gate had previously been /exhaust'ed into a finite runout tail.
-            self.fil.refill(gate, sync=False)
-            self.fil.remove(gate)
-        self.hh.reactor.advance(0.)
-
-    def _meta_preload(self, args):
-        gate = int(args[0])
+        gate = self._gate_argument('remove', args)
+        mark = len(self.sink)
+        self.fil.release(gate=gate, sync=False)
+        # A later insert is a new spool-backed strand, even after a /runout tail
         self.fil.refill(gate, sync=False)
-        self.hh.place_filament(gate, position=TIP_AT_GATE)
-        self.run_command('MMU_PRELOAD GATE=%d' % gate)
-
-    def _meta_exhaust(self, args):
-        self.fil.exhaust(int(args[0]))
+        self.fil.remove(gate)
         self.hh.reactor.advance(0.)
+        self._settle_moonraker()
+        self._drain(mark)
+
+    def _meta_runout(self, args):
+        self.fil.exhaust(self._gate_argument('runout', args))
+        self.hh.reactor.advance(0.)
+
+    def _meta_place(self, args):
+        gate = self._gate_argument('place', args, count=2)
+        self.fil.release(gate=gate, sync=False)
+        self.fil.refill(gate, sync=False)
+        if args[1].lower() == 'out':
+            with self.hh.quiet_sensors():
+                self.fil.remove(gate)
+            self.hh.reactor.advance(0.)
+            return
+        try:
+            pos = float(args[1])
+        except ValueError:
+            raise self._usage('place') from None
+        self.hh.place_filament(gate, position=pos)
 
     def _meta_filament(self, args):
         for gate in range(self.fil.num_gates):
             print('  ' + self.fil.describe(gate))
-
-    def _meta_heat(self, args):
-        self.hh.heat_extruder(float(args[0]) if args else self.args.temp)
 
     def _meta_print(self, args):
         """
@@ -2179,10 +2361,10 @@ class Console:
 
         `job`, `resume` and `cancel` play a whole G-code print job instead - see _job_play().
         """
-        mode = args[0].lower() if args else 'start'
+        mode = args[0].lower() if args else None
         if mode == 'job':
             if len(args) > 2:
-                raise ValueError('usage: /print job [FILE]')
+                raise self._usage('print')
             self._job_start(args[1] if len(args) > 1 else None)
             return
         if mode == 'resume':
@@ -2192,7 +2374,7 @@ class Console:
             self._job_cancel()
             return
         if mode not in ('start', 'end'):
-            raise ValueError('usage: /print [start|end|job [FILE]|resume|cancel]')
+            raise self._usage('print')
         stats = self.hh.printer.lookup_object('print_stats')
         if mode == 'start':
             stats.set_state('printing')
@@ -2388,32 +2570,33 @@ class Console:
                   'or /print cancel' % (job.name, job.line_no, why,
                                         job.lines[job.line_no - 1].strip()))
 
-    def _meta_pace(self, args):
+    def _meta_realtime(self, args):
         """
-        Trade speed for observability. Without a factor, just report the current one.
+        How fast an operation is shown. Without a factor, just report the current one.
 
-        At 0 an MMU_LOAD finishes with the clock untouched: fast, but nothing time-driven ever
-        happens - the LED effect never reaches a second frame and every action transition lands
-        in the same instant. Above 0 each move spends that fraction of its real duration in
-        virtual time, so the operation plays out and `/header leds` shows it changing.
-
-        Costs real seconds too: the reactor has to run every timer in the window it skips.
+        A move always takes its own simulated time, so timers, sensor delays and timestamps are
+        a real machine's at any setting. The factor is the share of that time waited for in
+        real time: 1 plays it as the machine would, 0.1 ten times faster, 0 returns at once.
         """
-        if not args:
-            factor = self.hh.pacing
-        else:
-            factor = self.hh.set_pacing(args[0], wall=self._wall_pacing())
-            self.args.pace = factor   # A restart keeps it
-        if not factor:
-            self.info('pace=0 - moves are instant, the clock does not move')
+        factor = self._set_realtime(args[0]) if args else self.args.realtime
+        if self.args.no_sim_time:
+            self.info('realtime=%g - but --no-sim-time is set: moves take no simulated time' % factor)
             return
-        self.info('pace=%g - each move spends %g%% of its real duration '
-                  '(%.4gx real time)' % (factor, factor * 100., 1. / factor))
+        if not factor:
+            self.info('realtime=0 - moves take their full simulated time and no real time (instant)')
+            return
+        self.info('realtime=%g - each move takes its full simulated time and %g%% of it for real (%s)'
+                  % (factor, factor * 100., self._realtime_speed()))
         if self.hh.pacing_wall:
             self.info('  operations will take that long for real - Ctrl-C to interrupt one')
         else:
-            self.info('  the virtual clock moves but nothing sleeps, so operations still '
-                      'complete instantly (--wall to sleep)')
+            self.info('  nobody is watching, so nothing sleeps and operations complete at once '
+                      '(--wall to sleep)')
+
+    def _realtime_speed(self):
+        """How many times real time moves are shown at: x1, x10, instant."""
+        factor = self.args.realtime
+        return 'x%g' % round(1. / factor, 1) if factor else 'instant'
 
     def _wall_pacing(self):
         """
@@ -2512,6 +2695,7 @@ class Console:
             mark = len(self.sink)
             try:
                 self.advance(dt)
+                self._finish_event_moves()
                 self._idle_clock()
             except Exception as exc:                # noqa: BLE001
                 # Stop rather than reprint the same failure on every tick.
@@ -2594,13 +2778,6 @@ class Console:
         self.info('timestamps %s (clock reads %s)'
                   % ('on' if self.timestamps else 'off', self.sim_time()))
 
-    def _meta_trace(self, args):
-        level = int(args[0]) if args else 1
-        if not 0 <= level <= 3:
-            raise ValueError('Log level must be between 0 and 3')
-        self.hh.mmu.p.log_level = level
-        print('  log_level = %s' % self.hh.mmu.p.log_level)
-
     # Long enough to outlast NFC_TAG_HOLD_TIME (5s), the cooldown after the reader
     # acts on a tag - so a second tag presented straight after a first is still seen
     TAG_POLL_WAIT, TAG_POLL_SLICE = 7.0, 0.25
@@ -2611,7 +2788,7 @@ class Console:
 
         A GATE attaches the tag to that gate's filament, for the per-gate reader that
         filament passes - nothing reads it until something scans, the same split as
-        /place and /preload. A UNIT presents the tag to that unit's shared reader by
+        /place and MMU_PRELOAD. A UNIT presents the tag to that unit's shared reader by
         hand, which is the only way to reach one: bound to no gate, it never consults
         the filament model (nfc_fixtures.py:424).
 
@@ -2912,13 +3089,9 @@ class Console:
 
     def completer(self, text, state):
         if not hasattr(self, '_words'):
-            # Every /name in the entry, not just the first token: an entry that lists an
-            # alias ('/s [N], /scroll [N]') has two, and taking token[0] silently dropped
-            # the long form out of completion.
             self._words = sorted(list(self.hh.gcode.gcode_help)
                                  + list(self.hh.gcode.base_commands)
-                                 + [w for n, _ in self.META_HELP
-                                    for w in re.findall(r'/[a-z]+', n)])
+                                 + sorted({e[0].split()[0] for e in self._help_entries()}))
         matches = [w for w in self._words if w.upper().startswith(text.upper())]
         return matches[state] if state < len(matches) else None
 
@@ -2961,7 +3134,7 @@ class Console:
         # Now there is a human watching, which is the condition wall-clock pacing waits on -
         # re-applied because boot() computed it before this was true. See _wall_pacing.
         self.interactive = True
-        self.hh.set_pacing(self.hh.pacing, wall=self._wall_pacing())
+        self._apply_realtime()
         # The tee first, so the banner is in the scrollback too. isatty() and not the pinning
         # test: --inline-header keeps its history in the terminal's own buffer, but /scroll
         # still ought to work there.
@@ -3551,14 +3724,18 @@ def parse_args(argv=None):
                    help='do not serve the web API that lets Mainsail or Fluidd connect to the '
                         'simulator')
     p.add_argument('--wall', dest='wall', action='store_true', default=None,
-                   help='with --pace, sleep in real time so an operation can be watched '
+                   help='with --realtime, sleep in real time so an operation can be watched '
                         '(the default at an interactive prompt, off for a script or pipe)')
     p.add_argument('--no-wall', dest='wall', action='store_false',
-                   help='with --pace, move the virtual clock but never sleep')
-    p.add_argument('--pace', type=float, default=1., metavar='FACTOR',
-                   help='how much of each move\'s real duration to spend in virtual time: '
-                        '0 is instant, 0.5 is twice as fast as real, 1 (default) is real '
-                        'time. Also settable live with /pace')
+                   help='never sleep in real time, whatever --realtime says')
+    p.add_argument('--no-sim-time', action='store_true',
+                   help='moves take no simulated time: the virtual clock only moves when it is '
+                        'advanced. For tests and scripts that do not care how long things take')
+    p.add_argument('--realtime', '--pace', dest='realtime', type=float, default=1., metavar='FACTOR',
+                   help='how much of each move\'s duration to wait for in real time: 0 is '
+                        'instant, 0.1 ten times faster than real, 1 (default) real time. The '
+                        'simulated time a move takes is always its own (--pace is the same '
+                        'flag). Also settable live with /realtime')
     p.add_argument('--trace', type=int, choices=range(4), default=0, metavar='0-3',
                    help="Happy Hare log_level; 3 is full narration")
     p.add_argument('--virtual-nfc', dest='virtual_nfc', action='store_true', default=True,

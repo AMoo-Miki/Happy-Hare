@@ -61,6 +61,8 @@ class MmuUnitParameters(TunableParametersBase):
             raise ValueError(
                 "gate_homing_endstop must be '%s' when require_bowden_move is 0 (got '%s')"
                 % (SENSOR_EXTRUDER_ENTRY, value))
+        # Refused before the endstop changes, so nothing is left half applied
+        self._validate_gate_endstop_to_encoder(getattr(self, 'gate_endstop_to_encoder', -1.), endstop=value)
 
     def _validate_gate_preload_endstop(self, value):
         # On a no-bowden unit mmu_shared_exit is only an alias for the extruder sensor, and
@@ -283,12 +285,27 @@ class MmuUnitParameters(TunableParametersBase):
     # on the per-gate mmu_exit sensor; the shared mmu_shared_exit, encoder and
     # extruder_entry endstops must park with a retraction.
 
+    def _validate_bowden_move_chunk(self, value):
+        # 0 disables; a shorter chunk is mostly bowden slack to the encoder
+        if value and value < 50.:
+            raise ValueError("bowden_move_chunk must be 0 (off) or at least 50mm (got %.1f)" % value)
+
     def _validate_gate_parking_distance(self, value):
         if value > 0 and self.gate_homing_endstop != SENSOR_EXIT_PREFIX:
             raise ValueError(
                 "gate_parking_distance must be a retraction (<= 0) unless gate_homing_endstop "
                 "is '%s' (got %.1f with endstop '%s')"
                 % (SENSOR_EXIT_PREFIX, value, self.gate_homing_endstop))
+
+    # An encoder per gate sits on its gate's own path, so before the point where the gates merge
+
+    def _validate_gate_endstop_to_encoder(self, value, endstop=None):
+        if (value >= 0 and (endstop or self.gate_homing_endstop) == SENSOR_SHARED_EXIT
+                and len(getattr(self._mmu_unit, 'encoders', ())) > 1):
+            raise ValueError(
+                "gate_endstop_to_encoder must be negative with an encoder per gate and "
+                "gate_homing_endstop '%s': the encoders are before the shared exit (got %.1f)"
+                % (SENSOR_SHARED_EXIT, value))
 
     def _validate_gate_preload_parking_distance(self, value):
         endstop = self.gate_preload_endstop or self.gate_homing_endstop # '' inherits gate_homing_endstop
@@ -324,7 +341,8 @@ class MmuUnitParameters(TunableParametersBase):
         ParamSpec('gate_preload_attempts',            'int',       2, section="GATE HOMING", limits=dict(minval=1, maxval=20)),
         ParamSpec('gate_autoload',                    'int',       1, section="GATE HOMING", limits=dict(minval=0, maxval=1)),
 
-        ParamSpec('gate_endstop_to_encoder',          'float',   0.0, section="GATE HOMING",                                    guard=_guard_has_encoder),
+        ParamSpec('gate_endstop_to_encoder',          'float',   0.0, section="GATE HOMING", validator=_validate_gate_endstop_to_encoder, guard=_guard_has_encoder),
+        ParamSpec('gate_post_encoder_clearance',      'float',   0.0, section="GATE HOMING",                                    guard=_guard_has_encoder),
         ParamSpec('gate_final_eject_distance',        'float',   0.0, section="GATE HOMING"),
 
         # NFC / RFID reading
@@ -353,6 +371,7 @@ class MmuUnitParameters(TunableParametersBase):
         ParamSpec('bowden_pre_unload_test',           'int',       0, section="BOWDEN MOVE", limits=dict(minval=0, maxval=1),   guard=_guard_has_encoder),
         ParamSpec('bowden_pre_unload_error_tolerance','int',     100, section="BOWDEN MOVE", limits=dict(minval=0, maxval=100), guard=_guard_has_encoder),
         ParamSpec('bowden_move_error_tolerance',      'int',      60, section="BOWDEN_MOVE", limits=dict(minval=0, maxval=100), guard=_guard_has_encoder),
+        ParamSpec('bowden_move_chunk',                'float',   0.0, section="BOWDEN MOVE", validator=_validate_bowden_move_chunk,  guard=_guard_has_encoder),
 
         # Extruder/Toolhead
         ParamSpec('extruder_force_homing',            'int',       0, section="EXTRUDER MOVE", limits=dict(minval=0, maxval=1)),

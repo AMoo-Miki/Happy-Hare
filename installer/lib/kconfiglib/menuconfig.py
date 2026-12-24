@@ -193,6 +193,7 @@ from __future__ import print_function
 
 import os
 import sys
+from contextlib import contextmanager
 
 _IS_WINDOWS = os.name == "nt"  # Are we running on Windows?
 
@@ -631,29 +632,55 @@ def _style_to_curses(style_def):
     return _style_attr(fg_color, bg_color, attrs)
 
 
-def _disable_bce_terminfo():
-    # Points TERMINFO at a temporary copy of the current entry without 'bce'.
-    # Leaves the environment untouched if the ncurses tools are unavailable.
-    import atexit
-    import shutil
+@contextmanager
+def _explicit_backgrounds():
+    # Some terminals paint erased cells differently from written spaces.
+    # Disable only background-color-erase, preserving the current terminal's
+    # other capabilities. This works over SSH without terminal-app detection.
+    # Must run before curses initializes and caches the terminfo entry.
     import subprocess
 
-    tmp = tempfile.mkdtemp(prefix="mmu_terminfo_")
     try:
-        src = subprocess.run(["infocmp", "-x"], stdout=subprocess.PIPE,
-                             stderr=subprocess.DEVNULL, check=True,
-                             universal_newlines=True).stdout
-        src = re.sub(r"^\s+bce,\n", "", src, flags=re.M)
-        src = re.sub(r"(?<=[ \t,])bce,", "", src)
-        subprocess.run(["tic", "-x", "-o", tmp, "-"], input=src,
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                       check=True, universal_newlines=True)
-    except (OSError, subprocess.CalledProcessError):
-        shutil.rmtree(tmp, ignore_errors=True)
+        temporary_directory = tempfile.TemporaryDirectory(prefix="mmu_terminfo_")
+    except OSError:
+        print("Warning: unable to create temporary terminfo directory; "
+              "using the terminal's normal rendering.", file=sys.stderr)
+        yield
         return
 
-    atexit.register(shutil.rmtree, tmp, True)
-    os.environ["TERMINFO"] = tmp
+    previous = os.environ.get("TERMINFO")
+    with temporary_directory as directory:
+        override = False
+        try:
+            source = subprocess.run(
+                ["infocmp", "-x"], stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL, check=True,
+                universal_newlines=True).stdout
+            source, count = re.subn(r"(?<=[\s,])bce,", "", source)
+            if count:
+                source_path = os.path.join(directory, "source.terminfo")
+                with open(source_path, "w") as source_file:
+                    source_file.write(source)
+                subprocess.run(
+                    ["tic", "-x", "-o", directory, source_path],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    check=True, universal_newlines=True)
+                override = True
+        except (OSError, subprocess.CalledProcessError):
+            print("Warning: unable to disable background-color erase "
+                  "(infocmp/tic); using the terminal's normal rendering.",
+                  file=sys.stderr)
+
+        try:
+            if override:
+                os.environ["TERMINFO"] = directory
+            yield
+        finally:
+            if override:
+                if previous is None:
+                    os.environ.pop("TERMINFO", None)
+                else:
+                    os.environ["TERMINFO"] = previous
 
 
 def _init_styles():
@@ -779,15 +806,10 @@ def menuconfig(kconf):
     # in one piece already...)
     os.environ.setdefault("ESCDELAY", "0")
 
-    # Apple Terminal paints cells cleared with erase-to-end-of-line in a
-    # different shade than text. Use the current terminfo minus the
-    # background-color-erase capability so curses writes explicit blanks.
-    if os.environ.get("TERM_PROGRAM") == "Apple_Terminal":
-        _disable_bce_terminfo()
-
     # Enter curses mode. _menuconfig() returns a string to print on exit, after
     # curses has been de-initialized.
-    msg, code = curses.wrapper(_menuconfig)
+    with _explicit_backgrounds():
+        msg, code = curses.wrapper(_menuconfig)
     print(msg)
     sys.exit(code)
 
@@ -1076,10 +1098,6 @@ def _init():
         _ERASE_CHAR = _ERASE_CHAR.decode("utf-8", "ignore")
 
     _init_styles()
-
-    # Fill unused screen area with the list background, not the terminal's
-    _stdscr.bkgd(" ", _style["list"])
-    _stdscr.erase()
 
     # Hide the cursor
     _safe_curs_set(0)

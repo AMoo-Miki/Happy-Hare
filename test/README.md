@@ -232,7 +232,7 @@ Tool change requested: T1
 ...
 ------------------------------------------------------------------------
 T1   gate 1    LOADED IN NOZZLE           868.0mm  Idle
-  print=initialized  SYNCED  t=+2.51s  realtime=100%
+  print=initialized  SYNCED  t=+2.51s  realtime=x1
   mmu_entry_1=1  mmu_exit_1=1  filament_compression=0  filament_tension=0  ...
             nfc pre ent exit/gate shex enc extr comp nozl
    gate 0    ..  ..  ..     ..     ..   ..     ..     ..     -100.0
@@ -251,30 +251,50 @@ The status section is separated from the log window by a **heavy rule**.
 When something scribbles on the terminal, **`/redraw`** puts it all back: it clears the
 screen, re-reserves the pinned band, redraws the status section, repaints the log from the
 scrollback, and resets autowrap and the cursor. `/clear` does exactly the same but throws
-the log away instead of repainting it. Useful meta-commands beyond `/help`:
+the log away instead of repainting it. The meta-commands, as `/help` groups them:
 
 | Command | Does |
 |---|---|
-| `/advance N` | jump the virtual clock forward N seconds |
-| `/live [on\|off]` | run the clock while you sit at the prompt; **on by default** at a terminal, off is the reproducible mode |
-| `/vars [mmu\|machine]` | `get_status()` of the `mmu` object, the `mmu_machine` object, or both |
-| `/redraw` | repaint the whole screen, log and all — the way back from a corrupted display |
-| `/clear` | as `/redraw`, but empty the log rather than repaint it |
-| `/scroll [N]`, `/s` | scroll back through the log (see below) |
-| `/sensors` | the sensor table (also `MMU_SENSORS`) |
-| `/buffer [NAME] [RANGE=mm] [MAXRANGE=mm] [SPRING=none\|tension\|neutral\|compression]` | show or change a sync-feedback buffer by object name (omit NAME when there is one); the Happy Hare Console follows the change |
-| `/encoder [NAME] [RESOLUTION=mm] …` | show or change an encoder's runtime numeric settings; `/encoder NAME` lists them |
-| `/web` | where the web API is and how to point Mainsail or Fluidd at it |
-| `/sensor NAME on\|off\|enable\|disable` | `on/off` drives the switch through its real button callback; `enable/disable` flips `sensor_enabled` so Happy Hare treats it as **not fitted** |
-| `/place`, `/insert`, `/remove`, `/preload`, `/exhaust` | quietly place filament, actively insert it, remove it, preload it, or run it out |
+| **Filament** | |
+| `/insert GATE` | push a filament into the gate as a user would: the entry sensor fires and Happy Hare reacts (it preloads the gate if set to). A spool recorded as used up (0g) is replaced by one of a random weight, unless Spoolman keeps its weight |
+| `/remove GATE` | pull the filament out of the gate; Happy Hare sees it go |
+| `/runout GATE` | the spool runs out: the filament ends just past the gate sensor |
+| `/place GATE POS\|out` | move the filament tip to POS mm along the path, or take it away, **without** Happy Hare noticing — for setting up a state it does not know about. `-40` is just inside the gate |
+| `/filament` | where each gate's filament tip and tail are |
+| **Spool identification** | |
 | `/tag [UID [GATE\|UNIT]]` | present an NFC tag, addressed as `MMU_NFC` addresses one. A **gate** puts it on that gate's filament; a **unit** holds it on that unit's shared reader (`off` takes it away). Bare `/tag` lists the readers and the UIDs the fake Spoolman knows |
 | `/td1 [TD [RRGGBB]] [GATE\|SERIAL]` | hold filament measuring TD in front of a TD-1 scanner; `off` takes it away, no argument reports what each one sees. An in-path scanner reads the filament loaded past it by itself (the gate's color, a TD from how light it is, each within 5% as a real measurement would be), and `MMU_TD1 READ=1` reports it; presenting overrides that until `off` |
-| `/reset` | rebuild the selected profile in the same state as a fresh simulator start |
-| `/log [N]`, `/trace 0-3` | the log file, and how much detail goes into it |
-| `/timestamp [on\|off]` | stamp MMU output with the virtual clock; **on by default** at a terminal |
-| `/print [start\|end]` | act as a print in progress (or finished), so an MMU error pauses it |
+| **Hardware** | |
+| `/sensor NAME on\|off\|auto\|enable\|disable` | `on/off` drives the switch through its real button callback and holds it there, as a stuck switch would be, until `auto` lets it follow the filament again (`/insert`, `/remove` and `/place` release a gate's own sensors); `enable/disable` flips `sensor_enabled` so Happy Hare treats it as **not fitted** |
+| `/selector [POS\|gate N\|home\|end] [UNIT=n]` | show where the selector carriage is, or move it as you would by hand |
+| `/buffer [NAME] [RANGE=mm] [MAXRANGE=mm] [SPRING=none\|tension\|neutral\|compression]` | show or change a sync-feedback buffer by object name (omit NAME when there is one); the Happy Hare Console follows the change |
+| `/encoder [NAME] [RESOLUTION=mm] …` | show or change an encoder's runtime numeric settings; `/encoder NAME` lists them |
+| **Printing** | |
+| `/print start\|end` | act as a print in progress (or finished), so an MMU error pauses it |
 | `/print job [FILE]` | play a whole G-code print job — the built-in test job, or FILE — see below |
-| `/print resume`, `/print cancel` | continue a job held by a pause, or abandon it |
+| `/print resume\|cancel` | continue a job held by a pause, or abandon it |
+| **Clock** | |
+| `/advance [N]` | jump the virtual clock forward N seconds (default 1) |
+| `/live [on\|off]` | run the clock while you sit at the prompt; **on by default** at a terminal, off is the reproducible mode |
+| `/realtime [FACTOR]` (`/pace`) | how much of each move's time to wait for in real time (speed) — see below |
+| `/timestamp [on\|off]` | stamp MMU output with the virtual clock; **on by default** at a terminal |
+| **Inspect** | |
+| `/vars [mmu\|machine\|file]` | `get_status()` of the `mmu` object, the `mmu_machine` object, or both; `file` is the saved `mmu_vars.cfg` |
+| `/log [N]` | the path to `mmu.log` and its last N lines |
+| `/errors` | every error message this session |
+| `/web` | where the web API is and how to point Mainsail or Fluidd at it |
+| **Screen and session** | |
+| `/header [GROUPS]` | choose which header groups show, or `all` / `off` |
+| `/scroll [N]`, `/s` | scroll back through the log (see below) |
+| `/redraw` | repaint the whole screen, log and all — the way back from a corrupted display |
+| `/clear` | as `/redraw`, but empty the log rather than repaint it |
+| `/reset` | rebuild the selected profile in the same state as a fresh simulator start |
+| `/help [NAME]`, `/h` | the list above, or one command in full |
+| `/quit`, `/q` | exit (also Ctrl-D) |
+
+The simulator only has commands for what G-code cannot do. Heat the extruder with
+`M109 S240`, see the sensors with `MMU_SENSORS`, and set how much Happy Hare narrates with
+`MMU_TEST_CONFIG log_level=N`.
 
 ### Multi-unit
 
@@ -282,7 +302,7 @@ Multi-unit configs work, and `ercf_vvd` — **the console default** — is one: 
 machine, ERCF 1.1sb (9 gates, `LinearServoSelector`, encoder) plus ViViD 1.0 (4 gates,
 `IndexedSelector`), 13 gates in total. Its `unit0` also carries a shared NFC reader and an
 off-path TD-1, so the bench gesture works out of the box on both: `/tag <uid> unit0`
-or `/td1 <td>`, then `/preload` a gate and the pending data lands on it. Only unit1's
+or `/td1 <td>`, then `MMU_PRELOAD GATE=n` and the pending data lands on that gate. Only unit1's
 gates have per-gate NFC readers, so `/tag <uid> <gate>` is for gates 9-12.
 The two optional scanners are split across the units on purpose, one topology each —
 unit0 has the off-path TD-1 and the common NFC reader, unit1 a single in-path TD-1 in its
@@ -388,8 +408,9 @@ Useful flags — `make console ARGS='...'`:
 --serve [PORT]                 # choose the web API's port (default 7125, or the next free port); on by default at a terminal
 --serve-host ADDRESS          # listening address (default 127.0.0.1)
 --no-serve                     # don't serve the web API for Mainsail/Fluidd
---pace FACTOR                  # 0=instant, 0.5=twice as fast as real, 1=real time (default)
---wall / --no-wall             # with --pace, whether to sleep in real time (default: interactive only)
+--realtime FACTOR              # share of each move's time waited for: 0=instant, 0.1=x10, 1=real time (default)
+--wall / --no-wall             # whether to wait in real time at all (default: interactive only)
+--no-sim-time                  # moves take no simulated time either (the test suite's fast path)
 --script FILE                  # run non-interactively (this is how it is tested)
 ```
 
@@ -417,30 +438,42 @@ Two more things happen at startup that a printer does for itself and a frozen cl
   goes unanswered and an NFC read ends in *"Automatic assignment of id timed out"* 20s later —
   which is what `--no-moonraker` gives you, and what a printer with Moonraker down looks like.
 
-### Watching an operation happen — `/pace`
+### Watching an operation happen — `/realtime`
 
-Moves complete instantly by default: an `MMU_LOAD` finishes without the virtual clock moving at
-all. Fast, but nothing time-driven is observable — an LED effect never reaches a second frame,
-and every action transition lands in the same instant.
+A move always takes its full simulated time: a 10s bowden move advances the virtual clock 10s,
+so timers, sensor delays, LED effects and the timestamps in the log are those of a real machine.
+Each move's duration is already known — `MmuStepper._submit_move` computes the real trapezoid —
+so this is HH's own arithmetic, not an invented number.
 
-`/pace FACTOR` spends that fraction of each move's *real* duration in virtual time: `0` is
-instant, `0.5` twice as fast as real, `1` roughly real time (the default). While it is on, the
-`machine` header carries `realtime=<n>%` next to the clock — that is the field it explains,
-since `t=` only moves during an operation when pacing is on. Absent at `0`. Each move's duration
-is already known — `MmuStepper._submit_move` computes the real trapezoid — so this is HH's own
-arithmetic, not an invented number.
+`/realtime FACTOR` (or its alias `/pace`) sets how much of that time is waited for in real time:
+`1` is real time (the default), `0.1` ten times as fast, `0` instant. The simulated time is the
+same at every setting. The `machine` header carries it as a speed next to the clock:
+`realtime=x1`, `realtime=x10`, `realtime=instant`.
+
+`--no-sim-time` turns the simulated time off as well: an `MMU_LOAD` finishes without the
+virtual clock moving at all, and nothing time-driven is observable. It is what most of the test
+suite runs with, and the header then has no `realtime=` field.
 
 The pacer advances the reactor, which **runs timers** (a `pause()` would only jump the clock,
-see `reactor._sys_pause`). That is the whole point. It cannot run inside a reactor callback, so
-it no-ops there; top-level dispatch, which is what the console and the tests use, is where
-pacing applies.
+see `reactor._sys_pause`). That is the whole point.
 
-**Virtual time is free** — advancing the clock 11 seconds costs milliseconds — so pacing alone
-makes an operation *report* the right timings while still finishing in an instant. To actually
-watch one, it has to sleep, which it does at an interactive prompt and never in a script, a
-pipe or the test suite (`--wall` / `--no-wall` to force it either way).
+An operation a sensor starts, such as the preload after an insert, runs inside a reactor
+callback, where the clock cannot be advanced. Its moves wait for their time there, as they do
+on a printer, and the console runs the clock on until they are done
+(`Console._finish_event_moves`). Tests that set pacing through the harness do not ask for this,
+so their event-started moves still take no time.
 
-A paced move is **walked, not jumped** — sliced at `PACE_TICK` (50ms), with the filament model,
+What an event starts also **queues behind a command that is still running**, as it does on
+Klipper's G-code mutex: filament pushed into a gate in the middle of a tool change is preloaded
+once the tool change has finished, not from inside it.
+
+**Virtual time is free** — advancing the clock 11 seconds costs milliseconds. The wait is what
+takes real time, and it happens at an interactive prompt and never in a script, a pipe or the
+test suite (`--wall` / `--no-wall` to force it either way). With no wait, each move is a single
+advance of the clock.
+
+A paced move is **walked, not jumped** — sliced at `PACE_TICK` (50ms)
+of the time it is watched for, with the filament model,
 the clock, the pinned-header repaint and the sleep all advancing together. One `advance()`
 followed by one `sleep()` would freeze for the whole move: no LED frames, no repaint, no
 intermediate position. A single 13-gate load produces ~240 updates, and the totals stay exact —
@@ -450,7 +483,7 @@ Every kind of move is paced, not just the plain ones: homing moves never reach
 `trapq_append`, so until `pace_move()` became reusable an unload spent all of its seconds
 inside the one bowden move while every home-to-sensor step happened in the same instant.
 
-**Tip forming and purging get a flat `Session.MACRO_DURATION` (4s at pace 1)** rather than a
+**Tip forming and purging get a flat `Session.MACRO_DURATION` (4s)** rather than a
 distance/speed figure. Their bodies never run here, and what the harness models of tip forming
 is only its *net* retraction — but the real macros spend their time ramming, cooling, dipping
 and wiping over that span, so dividing the net distance by any one of the macro's own speeds
@@ -461,7 +494,12 @@ the honest answer for work that is deliberately not modelled.
 and there every toolhead move (`G0`-`G3`, the move back from a parked position) and `G4`
 dwell takes the time its own speed gives it: the longer of the XYZ and extruder distances
 over the feedrate, acceleration aside, with the extruder fed along as it goes. So a purge
-lasts as long as its `G1 E` moves say, not a round number. Moves issued from inside a
+lasts as long as its `G1 E` moves say, not a round number. The dwells Happy Hare itself asks
+for (a servo settling, the encoder catching up) take their time too, and so do heaters: a
+hotend heats at 3°C a second and cools at 1°C, any other heater at 0.5°C and 0.1°C, so
+`M109` and `TEMPERATURE_WAIT` wait as long as that takes and a heater that is turned off
+cools as the clock runs. A command that pauses (waiting on a TD-1, letting a sensor
+settle) runs the clock through the pause, so timers fire during it. Moves issued from inside a
 reactor callback are still immediate, and a `/print` job times its own moves in batches
 instead of one by one. The unit-test harness does none of this.
 
@@ -484,7 +522,7 @@ of **when Happy Hare produced the line**, not when it was printed — `_drain()`
 command returns, so stamping there gave every line of a load the same end-of-command reading.
 
 ```
-> /pace 1
+> /realtime 1
 > MMU_LOAD
 23:05:41 Loading filament...
 23:05:41 [T9] ███◉█┈┈┈┈┈┈┈┈┈ ...  ▷▷▷    0.0mm
@@ -569,7 +607,8 @@ What is simulated:
   mode, with `G92` re-basing, go through the fake `gcode_move` to the toolhead and so into the
   filament model and the encoder while the gate is synced. XYZ only costs time.
 - **The extruder heater.** `M104`/`M109` (and `SET_HEATER_TEMPERATURE`/`TEMPERATURE_WAIT`) set
-  the target, and a wait arrives at it. The `machine` header shows `nozzle=temp/target`.
+  the target, and a wait arrives at it once the heater has had the time to get there. The
+  `machine` header shows `nozzle=temp/target`.
   Other heaters are ignored.
 - **Time.** Each move costs distance ÷ feedrate, `G4` costs its dwell, and the clock advances
   in half-second slices as the job plays, so timers fire across the print. Nothing sleeps, so
@@ -652,7 +691,7 @@ To see the pause dialog, pretend a print is running and make something fail:
 
 ```text
 /print start
-/exhaust 1
+/runout 1
 MMU_CHANGE_TOOL TOOL=1
 ```
 
@@ -673,7 +712,7 @@ tail -f /tmp/mmu.log
 
 `/log [N]` prints the path and the last N lines without leaving the prompt. `--log-dir DIR`
 moves it, `--no-log` leaves it in the session temp dir to be discarded on exit. Raise the
-detail with `/trace 4` (Happy Hare's own `log_level`).
+detail with `MMU_TEST_CONFIG log_level=4`.
 
 The harness on its own still writes the log into a temp directory it deletes on `close()`,
 which is right for tests; `session(..., log_dir=...)` is what keeps it. Note that
@@ -820,8 +859,8 @@ leaves the gate-0 gear pins empty and fails with `Invalid pin description ''`.
    renders the body, so `T1`, the print start/end and the park/cut sequences produce
    **silence**. Use `MMU_CHANGE_TOOL TOOL=1`. The console notices a bare `T<n>` and says so.
    The console executes the reference purge macros as individual G1 moves.
-   `MMU_COLD_PULL` is another exception: the console runs its body and simulates its
-   heater waits instantly so the complete maintenance workflow can be exercised. `/print job`
+   `MMU_COLD_PULL` is another exception: the console runs its body, heater waits included,
+   so the complete maintenance workflow can be exercised. `/print job`
    is the other: while a job plays, `T<n>` and the print start/end macros run for real.
 2. **A physical selector must be calibrated and homed before it can select a gate.** The
    console does that for you at startup (`boot(calibrate=True, pre_bootup=...)`);
@@ -902,13 +941,14 @@ The test files, grouped by what they're about:
 | `test_mmu_adc_compat.py` | 14 | the Klipper-version ADC compatibility shim |
 | `test_mmu_buttons_compat.py` | 1 | switch sensors on Klipper without `register_debounce_button` |
 | `test_mmu_hall_endstop.py` | 6 | the hall-effect `[mmu_toolhead]` endstop booting on ADC pins and following their readings |
-| `test_mmu_qidi_plus4.py` | 13 | the QIDI Box on a Plus4 toolhead: load homing on the hall sensor, unload parking, the cut before the extruder and its check against the measured hall sensor position, two load/cut/unload cycles on every gate, `MMU_MOTORS_OFF` then homing (#1532), the double-press cut |
+| `test_mmu_qidi_plus4.py` | 14 | the QIDI Box on a Plus4 toolhead: load homing on the hall sensor, one shared Hall sensor across two MMU units, unload parking, the cut before the extruder and its check against the measured hall sensor position, two load/cut/unload cycles on every gate, `MMU_MOTORS_OFF` then homing (#1532), the double-press cut |
 | **Filament handling** | | |
 | `test_mmu_motion.py` | 56 | loading, parking, preloading filament |
 | `test_mmu_toolchange.py` | 30 | `MMU_CHANGE_TOOL`, load and unload end to end |
 | `test_mmu_confirm_loaded.py` | 20 | the in-print "loaded" sensor check after a toolchange or RESUME, and where it must not fire |
 | `test_mmu_pressure_advance.py` | 7 | pressure advance zeroed and restored around tip forming and purging; the already-0 debug note |
 | `test_mmu_encoder.py` | 36 | gate homing by encoder motion instead of by switch |
+| `test_mmu_bowden_chunk.py` | 10 | opt-in chunked fast bowden move: a jam stops the load or unload within a chunk; off by default |
 | `test_mmu_extruder_load.py` | 8 | the encoder check on the final load to the nozzle, and skipping its shortfall test once a buffer has confirmed extruder grip |
 | `test_mmu_flowguard.py` | 11 | encoder FlowGuard on an encoder shared by two units: arming, handover on toolchange, pause/resume, runout |
 | `test_mmu_endless_spool.py` | 18 | runout detection, clog-vs-runout, gate remapping |
@@ -1007,6 +1047,12 @@ is filament. `fil.exhaust(gate)` gives it a real end, which is what a runout phy
 *is*. Without that, every simulated runout looks like a clog to Happy Hare because the gate
 sensor never releases.
 
+**The bypass** has a filament of its own, which only the extruder and toolhead sensors see.
+Nothing at the MMU feeds it, so the model holds it up to the extruder gears, as a hand would,
+whenever a move feeds it: `MMU_LOAD` with the bypass selected works with no placement, and
+`/sensor extruder on` starts a bypass autoload. After an unload it stays at the extruder
+sensor ("pull the filament out") until `/sensor extruder off` or another gate's filament moves.
+
 The encoder is not a switch: it reports *motion*, so what matters is how much of a move
 happened while filament covered the wheel. That is `fil.travel_over()`, and the harness
 turns it into real pulses so Happy Hare's own counter callback does the accumulating.
@@ -1092,6 +1138,10 @@ hh.sensor('mmu_entry_0').present           # what Happy Hare currently believes
 # run the spool out (see §5.6) — the filament keeps its tip, but loses its tail
 hh.filament().exhaust(0)
 
+# jam it: the tip can't pass 700 (or retract past `behind=`); the gear slips, so an
+# encoder stops counting and a homing move past the jam never triggers. unjam() clears it
+hh.filament().jam(0, ahead=700.)
+
 # move time forward
 hh.reactor.advance(5.0)
 
@@ -1117,7 +1167,7 @@ templates** from them, so a broken template shows up as a test failure.
 | `pico_mmu` | PicoMMU's `ServoSelector`; deliberately boots uncalibrated because its gate angles depend on the physical cam build |
 | `mmx` | MMX's `ServoSelector` with its vendor gate-angle order; also used for a full load/unload selector test |
 | `night_owl` | Night Owl at 2 gates on the OwlFC-Mini, with a shared PN532 reader, a bowden TD-1, and an enclosure heater with an AHT2X temperature and humidity sensor |
-| `qidi` | QIDI Box with a Q1 Pro toolhead: fixed board, shared hub endstop, tension buffer, dryer, cutter before the extruder |
+| `qidi` | QIDI Box at its shipped defaults: fixed board, shared hub endstop, tension buffer, dryer, and the Q2 toolhead with its cutter |
 | `qidi_plus4` | QIDI Box on a Plus4: the Plus4 toolhead preset at its defaults, so a hall-sensor extruder entry, a cutter before the extruder and the hub's motion sensor as the encoder (no buffer). The hall sensor sits where it was measured on a real Plus4, 24mm above the gears |
 | `quattrobox_v2` | QuattroBox v2 on its Chameleon X5 board: eject buttons, Binky encoder, PSF-style proportional buffer, heater on two 3950 thermistors, two BME280s, and a shared PN532 reader and bowden TD-1 |
 | `emu` | 5 gates; with `quattrobox_v2`, the shipped profiles with an analog buffer sensor |

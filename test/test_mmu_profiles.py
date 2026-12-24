@@ -57,6 +57,7 @@ import re
 import unittest
 
 from test.hh import session
+from test.hh.profiles import CONSOLE_PROFILES
 
 logging.getLogger().setLevel(logging.CRITICAL)
 
@@ -75,6 +76,7 @@ BOOTABLE = {
     'night_owl': (2, 'VirtualSelector'),
     'qidi': (4, 'VirtualSelector'),
     'qidi_plus4': (4, 'VirtualSelector'),
+    'qidi_plus4_encoder_per_gate': (4, 'VirtualSelector'),
     'quattrobox_v2': (4, 'VirtualSelector'),
     'emu': (5, 'VirtualSelector'),
     'emu_ebb': (5, 'VirtualSelector'),
@@ -122,6 +124,26 @@ class TestEveryBootableProfile(unittest.TestCase):
         for name in ('boxturtle', 'ercf_vvd', 'tradrack', 'tradrack_encoder'):      # off, readonly, pull, push
             hh = self._boot(name)
             self.assertTrue(hh.profile.description.endswith(' · Spoolman %s' % hh.mmu.p.spoolman_support), name)
+
+    def test_priming_a_machine_that_pulls_from_spoolman_sets_the_weights_without_an_error(self):
+        hh = self._boot('tradrack')
+        hh.prime_gate_map(seed=7)
+        self.assertEqual(hh.errors, [])
+        self.assertEqual(hh.mmu.gate_initial_weight[0], 1000)
+        self.assertEqual(hh.mmu.gate_remaining_weight[1], 0)
+
+    def test_the_toolhead_selected_in_menuconfig_is_its_display_name(self):
+        hh = self._boot('kms')
+        from extras.mmu.telemetry.capture import ReplayState
+        self.assertEqual(hh.mmu.mmu_unit(0).toolhead_wrapper.display_name, 'Jabberwocky')
+        toolhead = ReplayState(hh.mmu)()['printer']['mmu_machine']['units']['unit0']['toolhead']
+        self.assertEqual(toolhead['display_name'], 'Jabberwocky')
+        self.assertEqual(self._boot('encoder_shared').mmu.mmu_unit(0).toolhead_wrapper.display_name, '')
+
+    def test_every_console_profile_names_its_toolhead(self):
+        for profile in CONSOLE_PROFILES:
+            hh = self._boot(profile.name)
+            self.assertTrue(hh.mmu.mmu_unit(0).toolhead_wrapper.display_name, profile.name)
 
     def test_boxturtle(self):
         hh = self._check('boxturtle')
@@ -565,18 +587,20 @@ class TestEveryBootableProfile(unittest.TestCase):
         self.assertEqual(unit.p.extruder_homing_endstop, 'extruder')
         self.assertEqual(unit.filament_heater, 'heater_generic unit0_heater')
         self.assertEqual(unit.environment_sensor, 'temperature_sensor unit0_Env')
-        self.assertEqual(unit.toolhead_wrapper.p.toolhead_extruder_to_nozzle, 75)
-        self.assertEqual(unit.toolhead_wrapper.p.toolhead_sensor_to_nozzle, 78)
+        self.assertEqual(unit.toolhead_wrapper.p.toolhead_extruder_to_nozzle, 72)
+        self.assertEqual(unit.toolhead_wrapper.p.toolhead_sensor_to_nozzle, 62)
+        self.assertEqual(unit.toolhead_wrapper.p.toolhead_entry_to_extruder, 8)
         cutter = hh.printer.lookup_object('gcode_macro _MMU_CUT_TIP_VARS').variables
-        self.assertTrue(cutter['cutter_before_extruder'])
-        self.assertEqual(cutter['blade_pos'], 80)
-        self.assertGreater(cutter['blade_pos'], unit.toolhead_wrapper.p.toolhead_extruder_to_nozzle)
+        self.assertFalse(cutter['cutter_before_extruder'])
+        self.assertEqual(cutter['blade_pos'], 55)
+        self.assertEqual(cutter['retract_length'], 15)
+        self.assertEqual(cutter['pushback_length'], 0)
 
         model = hh.filament()
         self.assertEqual(model.layout['mmu_entry'], -400)
         self.assertEqual(model.layout['mmu_shared_exit'], 150)
-        self.assertEqual(model.layout['extruder'], 876)
-        self.assertEqual(model.layout['toolhead'], 897)
+        self.assertEqual(model.layout['extruder'], 892)
+        self.assertEqual(model.layout['toolhead'], 910)
         # Reproduce make console's startup preload of every gate. No other
         # filament may leave the shared sensor asserted after the selected gate
         # is ejected and preloaded again.
@@ -610,6 +634,15 @@ class TestEveryBootableProfile(unittest.TestCase):
         cutter = hh.printer.lookup_object('gcode_macro _MMU_CUT_TIP_VARS').variables
         self.assertTrue(cutter['cutter_before_extruder'])
         self.assertGreater(cutter['blade_pos'], unit.toolhead_wrapper.p.toolhead_extruder_to_nozzle)
+        self.assertEqual(cutter['retract_length'], 50)
+
+    def test_qidi_plus4_encoder_per_gate(self):
+        """The same machine with an encoder on every gate, as menuconfig generates them."""
+        hh = self._check('qidi_plus4_encoder_per_gate')
+        from extras.mmu.unit.mmu_toolhead_wrapper import MmuHallEndstop
+        unit = hh.mmu.mmu_unit(0)
+        self.assertIsInstance(unit.toolhead_wrapper.sensors['extruder'], MmuHallEndstop)
+        self.assertEqual([e.name for e in unit.encoders], ['unit0_encoder%d' % g for g in range(4)])
         hh.pins.assert_bound('PA2', 'adc')
         hh.pins.assert_bound('PA3', 'adc')
 

@@ -531,7 +531,7 @@ class Session:
         )
 
         def drive_mode(gate):
-            mode = self.mmu.drive(gate).get_sync_mode()
+            mode = self.mmu.drive(model.hh_gate(gate)).get_sync_mode()
             if mode == DRIVE_UNSYNCED:
                 return 'gear'
             if mode == DRIVE_EXTRUDER_ONLY:
@@ -545,9 +545,9 @@ class Session:
         model = FilamentPath(self.mmu.num_gates, layout=model_layout)
         model._extruder_position = lambda gate: model.layout['extruder_entry']
         model._nozzle_position = lambda gate: (model._extruder_position(gate)
-            + self.mmu.mmu_unit(gate).toolhead_wrapper.p.toolhead_extruder_to_nozzle)
+            + self.mmu.mmu_unit(model.hh_gate(gate)).toolhead_wrapper.p.toolhead_extruder_to_nozzle)
         model._residual_filament = lambda gate: (
-            self.mmu.mmu_unit(gate).toolhead_wrapper.p.toolhead_residual_filament)
+            self.mmu.mmu_unit(model.hh_gate(gate)).toolhead_wrapper.p.toolhead_residual_filament)
         toolhead_params = self.mmu.mmu_unit(0).toolhead_wrapper.p
         if 'extruder' not in model_layout:
             model.layout['extruder'] = model._extruder_position(0) - toolhead_params.toolhead_entry_to_extruder
@@ -558,7 +558,7 @@ class Session:
             selected_gate=lambda: self.mmu.gate_selected,
             drive_mode=drive_mode,
             gripped=lambda gate: (
-                self.mmu.gate_selected == gate
+                self.mmu.gate_selected == model.hh_gate(gate)
                 and model.tail[gate] <= model._extruder_position(gate)
                 and model.tip[gate] > model._extruder_position(gate)+1e-6),
         )
@@ -584,6 +584,12 @@ class Session:
 
         model._set_buffer_value = set_buffer_value
         model.bind(owned, self._set_sensor_state)
+
+        def gate_selected(gate, prev_gate):
+            if prev_gate == -2 and gate != -2:
+                model.take_out_bypass()
+                model.sync()
+        self.printer.register_event_handler('mmu:gate_selected', gate_selected)
         self.printer.harness_filament = model
         self._install_move_observer()
         if self._encoders():
@@ -743,10 +749,10 @@ class Session:
         # has only the rip left to travel after shortening at the blade.
         telemetry = self.mmu.movement_telemetry
         telemetry.state('filament_cut', cutter='toolhead', blade_pos=blade_pos,
-            unit=self.mmu.mmu_unit().name, gate=gate, origin='harness_cut_tip')
+            unit=self.mmu.mmu_unit().name, gate=self.mmu.gate_selected, origin='harness_cut_tip')
         with telemetry.operation() as operation:
             operation.start(source='harness_cut_tip', label='Post-cut retraction',
-                unit=self.mmu.mmu_unit().name, gate=gate, motor_mode='extruder',
+                unit=self.mmu.mmu_unit().name, gate=self.mmu.gate_selected, motor_mode='extruder',
                 requested_mm=-retract, filament_travel_mm=-rip_length,
                 speed_mm_s=retract / self.MACRO_DURATION,
                 acceleration_mm_s2=None, homing=False, endstop=None)
@@ -770,8 +776,8 @@ class Session:
         extruder = toolhead.get_extruder() if toolhead is not None else None
         stepper = getattr(getattr(extruder, 'extruder_stepper', None), 'stepper', None)
         model = getattr(self.printer, 'harness_filament', None)
-        gate = self.mmu.gate_selected
-        if gate is None or gate < 0:
+        gate = model.slot(self.mmu.gate_selected) if model is not None else None
+        if gate is None:
             model = None
         return stepper, model, gate
 
@@ -967,16 +973,22 @@ class Session:
         trigger_handler. Poking _counts would leave that sensor permanently clear.
         """
         model = getattr(self.printer, 'harness_filament', None)
-        position = model.layout.get('mmu_encoder') if model else None
-        if position is None:
+        if model is None or 'mmu_encoder' not in model.layout or gate == model.bypass:
             return
-        # A shared encoder sits downstream of the selector, so it only ever sees the
-        # gate currently selected. Happy Hare has no per-gate encoders.
-        if gate != self.mmu.gate_selected:
-            return
+        position = model.landmark('mmu_encoder', gate)
         travel = model.travel_over(position, start_tip, start_tail, delta)
         for encoder, counter in self._encoders():
-            if encoder is not self.mmu.mmu_unit(gate).encoder:
+            unit = self.mmu.mmu_unit(gate)
+            if encoder not in unit.encoders:
+                # Another unit's encoder
+                continue
+            if len(unit.encoders) > 1:
+                # A wheel per gate turns with its own gate's filament, selected or not
+                if unit.encoder_for(gate) is not encoder:
+                    continue
+            elif gate != self.mmu.gate_selected:
+                # A shared encoder sits downstream of the selector, so it only ever sees the
+                # gate currently selected
                 continue
             # Carry the part-pulse over, or a stream of small extrusion moves never pulses
             pulses = self._encoder_residual.get(counter, 0.) + travel / encoder.resolution
@@ -1026,13 +1038,13 @@ class Session:
         if model is None:
             return
         gate = self.mmu.gate_selected
-        if gate is None or gate < 0:
+        if model.slot(gate) is None:
             return
         stepper = self._driving_stepper(gate)
         if stepper is None or getattr(stepper, 'manual_trapq', None) is not trapq:
             return
         self._note_drive_motion(gate, distance)
-        model.advance(gate, distance, 'move')
+        model.advance(model.slot(gate), distance, 'move')
 
     def _config_rotation_distances(self, unit):
         """
@@ -1096,16 +1108,17 @@ class Session:
         """Advance filament with a synced gear or an engaged extruder."""
         model = getattr(self.printer, 'harness_filament', None)
         gate = self.mmu.gate_selected
-        if model is None or gate is None or gate < 0:
+        slot = model.slot(gate) if model is not None else None
+        if slot is None:
             return
 
         self._note_drive_motion(gate, distance, toolhead=True)
         from extras.mmu.mmu_constants import DRIVE_GEAR_SYNCED_TO_EXTRUDER
         if self.mmu.drive(gate).get_sync_mode() != DRIVE_GEAR_SYNCED_TO_EXTRUDER:
-            gears = model._extruder_position(gate)
-            if not (model.tail[gate] <= gears <= model.tip[gate]):
+            gears = model._extruder_position(slot)
+            if not (model.tail[slot] <= gears <= model.tip[slot]):
                 return
-        model.advance(gate, distance, 'toolhead extrusion')
+        model.advance(slot, distance, 'toolhead extrusion')
 
     def _driving_stepper(self, gate):
         """
@@ -1275,10 +1288,13 @@ class Session:
                 remaining = 2
             else:
                 remaining = weights.randint(100, 1000)
-            self.run_gcode('MMU_GATE_MAP GATE=%d INITIAL_WEIGHT=%d WEIGHT=%d QUIET=1' % (gate, initial, remaining))
+            # Set as the attributes above are: with Spoolman 'pull', MMU_GATE_MAP refuses a weight
+            self.mmu.gate_maps.gate_initial_weight[gate] = initial
+            self.mmu.gate_maps.gate_remaining_weight[gate] = remaining
             self.mmu.p.default_gate_initial_weight[gate] = initial
             self.mmu.p.default_gate_remaining_weight[gate] = remaining
             applied[gate] = attrs
+        self.mmu.gate_maps.persist_gate_map()
         return applied
 
     def td1_lens(self, serial):
@@ -1350,7 +1366,9 @@ class Session:
         """
         uid_for = uid_for or (lambda gate: 'BADCAFE%03X' % gate)
         spools = []
+        maps = self.mmu.gate_maps
         for gate, attrs in sorted((self.primed or {}).items()):
+            initial = maps.gate_initial_weight[gate]
             spools.append({
                 'uid': uid_for(gate),
                 'gate': gate,
@@ -1359,10 +1377,12 @@ class Session:
                 'vendor': attrs['vendor'],
                 'color_hex': attrs['color'],
                 'extruder_temp': attrs['temperature'],
+                'remaining_weight': maps.gate_remaining_weight[gate] if initial > 0 else None,
+                'initial_weight': initial if initial > 0 else None,
             })
         return spools
 
-    def set_pacing(self, factor, wall=None):
+    def set_pacing(self, factor, wall=None, slices=None, callbacks=False):
         """
         How much of each move's real duration to spend in virtual time. Returns the factor.
 
@@ -1377,14 +1397,21 @@ class Session:
         move for as long as it claims to take, which is what makes it watchable; 0 (the
         default) never sleeps, so tests can pace freely. Left as None it is unchanged.
 
+        `slices` caps how many steps a move is walked in; 1 makes each move a single advance of
+        the clock, which is all that is needed when nobody watches it. Left as None there is
+        no cap beyond the pacer's own.
+
         Only meaningful for commands dispatched at TOP LEVEL (the console, and the tests):
         the pacer advances the reactor, which is illegal inside a reactor callback and is
-        skipped there. See PrinterMotionQueuing._pace.
+        skipped there. With `callbacks` a move made inside one waits for its time instead, and
+        the caller must keep advancing the clock until it is done, as the console does.
         """
         factor = max(0., float(factor))
         self.printer.harness_pacing = factor
         if wall is not None:
             self.printer.harness_pace_wall = max(0., float(wall))
+        self.printer.harness_pace_max_slices = slices
+        self.printer.harness_pace_callbacks = callbacks
         return factor
 
     @property

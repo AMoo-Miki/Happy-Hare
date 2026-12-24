@@ -63,7 +63,7 @@ class TestConsoleHosting(unittest.TestCase):
     def setUp(self):
         self.out=io.StringIO()
         with contextlib.redirect_stdout(self.out):
-            self.console=Console(parse_args(['--profile','boxturtle','--serve','0','--no-log','--no-live','--pace','0','--plain'])).boot()
+            self.console=Console(parse_args(['--profile','boxturtle','--serve','0','--no-log','--no-live','--no-sim-time','--plain'])).boot()
         self.bridge=self.console.bridge
 
     def tearDown(self):
@@ -90,6 +90,12 @@ class TestConsoleHosting(unittest.TestCase):
         missing = self.bridge.rpc_server_spoolman_proxy(None, {
             'request_method': 'GET', 'path': '/v1/spool/999999', 'use_v2_response': True})
         self.assertEqual((missing['response'], missing['error']['status_code']), (None, 404))
+
+    def test_spools_from_the_library_keep_the_primed_weights(self):
+        mmu = self.console.hh.mmu
+        held = [gate for gate, spool in enumerate(mmu.gate_spool_id) if spool > 0]
+        self.assertTrue(held)
+        self.assertTrue(any(mmu.gate_remaining_weight[gate] < mmu.gate_initial_weight[gate] for gate in held))
 
     def test_the_gates_hold_spools_from_the_spoolman_library(self):
         mmu, db = self.console.hh.mmu, self.console.hh.moonraker.db
@@ -215,6 +221,20 @@ class TestConsoleHosting(unittest.TestCase):
             self.assertEqual(last['event'], 'state_delta')
             self.assertIn(dict(path=path, value=enabled), last['changes'])
         self.assertTrue(initial['state']['printer']['mmu']['sensors'][name]['enabled'])
+
+    def test_the_web_ui_sets_a_sensor_s_state_and_the_realtime_factor(self):
+        sensors = self.console.hh.mmu.sensor_manager.get_sensor_states(all_sensors=True)
+        name = next(n for n in sensors if self.console.hh.sensor(n).kind == 'switch')
+        for triggered in (True, False):
+            with contextlib.redirect_stdout(self.out):
+                reply = self.bridge.rpc_sim_console_sensor(None, dict(name=name, triggered=triggered))
+            self.assertEqual(reply['triggered'], triggered)
+            self.assertEqual(self.console.hh.sensor(name).present, triggered)
+        self.assertEqual(self.bridge.rpc_sim_console_realtime(None, {'factor': 0.25}), {'realtime': 0.25})
+        self.assertEqual(self.console.args.realtime, 0.25)
+        self.assertEqual(self.bridge.rpc_sim_console_setup(None, {'unit': 0})['realtime'], 0.25)
+        with self.assertRaises(RpcError):
+            self.bridge.rpc_sim_console_realtime(None, {'factor': 2})
 
     def test_escaped_string_literals_reach_a_macro_variable_unchanged(self):
         # The Happy Hare Console escapes every character (editor.js); the printer must decode it back exactly.

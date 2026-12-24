@@ -127,12 +127,16 @@ class PrinterMotionQueuing:
             return
 
         spent = duration * factor
-        # Cap the slice COUNT, not the tick: a 60-second paced move should not run 1200
-        # iterations, and past ~20 updates/second there is nothing left for an eye to gain.
-        slices = max(1, min(self.PACE_MAX_SLICES, int(round(spent / self.PACE_TICK))))
         reactor = self.printer.get_reactor()
         observer = getattr(self.printer, 'harness_pace_observer', None)
         wall = getattr(self.printer, 'harness_pace_wall', 0.) or 0.
+        # Sliced by the real time it is watched for, where it is: a move shown ten times faster
+        # needs a tenth of the updates
+        shown = spent * wall if wall > 0. else spent
+        # Cap the slice COUNT, not the tick: a 60-second paced move should not run 1200
+        # iterations, and past ~20 updates/second there is nothing left for an eye to gain.
+        cap = getattr(self.printer, 'harness_pace_max_slices', None) or self.PACE_MAX_SLICES
+        slices = max(1, min(cap, int(round(shown / self.PACE_TICK))))
         applied = elapsed = 0.
         for index in range(slices):
             done = (index + 1) / slices
@@ -140,6 +144,14 @@ class PrinterMotionQueuing:
             applied = total * done
             step = spent * done - elapsed
             elapsed = spent * done
+            if reactor.in_dispatch():
+                # Started by an event: wait out the time, and say that somebody has to run it
+                self.printer.harness_pace_parked = getattr(self.printer, 'harness_pace_parked', 0) + 1
+                try:
+                    reactor.pause(reactor.monotonic() + step)
+                finally:
+                    self.printer.harness_pace_parked -= 1
+                continue
             reactor.advance(step)
             if observer is not None:
                 observer()
@@ -177,13 +189,15 @@ class PrinterMotionQueuing:
         The pacing factor if this move should be paced, else None.
 
         None covers three cases that all mean "just move": pacing off (the default),
-        a zero-length move, and being inside a reactor callback - advance() asserts there, and
-        the console dispatches at top level, which is where pacing is wanted anyway.
+        a zero-length move, and being inside a reactor callback where nobody runs the clock on
+        for it. With harness_pace_callbacks set somebody does: the move then pauses for its
+        time, as it would on a printer, and whoever set it keeps advancing until it is done.
         """
         factor = getattr(self.printer, 'harness_pacing', 0.) or 0.
         if factor <= 0.:
             return None
-        if self.printer.get_reactor().in_dispatch():
+        if (self.printer.get_reactor().in_dispatch()
+                and not getattr(self.printer, 'harness_pace_callbacks', False)):
             return None
         return factor
 

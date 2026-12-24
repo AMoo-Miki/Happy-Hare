@@ -64,6 +64,7 @@ class MmuToolheadWrapper():
         self.mmu_unit = mmu_unit                # This physical MMU unit
         self.mmu_machine = mmu_unit.mmu_machine # Entire Logical combined MMU
         self.name = config.get_name().split()[-1]
+        self.display_name = config.get('display_name', '')
         self.printer = config.get_printer()
 
         self.p = self.PARAMS_CLS(config, self)  # mmu_toolhead has own params
@@ -180,6 +181,9 @@ class MmuHallEndstop(MmuVirtualEndstopSensor):
         register=True
     ):
 
+        if raw_dia1 == raw_dia2:
+            raise config.error("Set hall_raw_dia1 and hall_raw_dia2 to distinct calibration readings")
+
         super().__init__(config, name, None,
             event_delay=0.5,
             events=events,
@@ -243,6 +247,18 @@ class MmuHallEndstop(MmuVirtualEndstopSensor):
             )
 
         logging.info("MMU: Created [mmu_hall_endstop %s]" % name)
+
+
+    def release_margin(self, speed):
+        # The 2/3 diameter filter retains under 10% of the old reading after
+        # six updates. One ADC updates the filter once per report and the
+        # optional second ADC updates it twice per report, so count updates,
+        # not reports. The rest of the lag depends on how far the empty-sensor
+        # reading sits below hall_min_diameter: this is an order-of-magnitude
+        # allowance for the startup warning, not a homing change.
+        updates_per_report = 2 if self.mcu_adc2 is not None else 1
+        reports = (6 + updates_per_report - 1) // updates_per_report
+        return speed * (self.sample_time * self.sample_count + reports * self.report_time)
 
 
     def _calc_diameter(self):

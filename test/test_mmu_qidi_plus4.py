@@ -19,7 +19,7 @@ import sys
 import unittest
 from unittest import mock
 
-from test.hh import profiles, session
+from test.hh import install, profiles, session
 
 logging.getLogger().setLevel(logging.CRITICAL)
 
@@ -64,6 +64,42 @@ class Plus4Case(unittest.TestCase):
         self.assertEqual(self.mmu.filament_pos, FILAMENT_POS_LOADED)
 
 
+class TestSharedHallSensor(unittest.TestCase):
+
+    def test_equal_raw_points_rejected(self):
+        install()
+        from extras.mmu.unit.mmu_toolhead_wrapper import MmuHallEndstop
+        config = mock.Mock(error=ValueError)
+        with self.assertRaisesRegex(ValueError, 'hall_raw_dia1.*hall_raw_dia2'):
+            MmuHallEndstop(config, 'extruder', 'PA2', 'PA3', 1.5, 14397, 2., 14397)
+
+    def test_two_units_share_one_hall_extruder_sensor(self):
+        profile = profiles.Profile('qidi_plus4_shared_hall',
+            syms={'TOOLHEAD_TYPE_QIDI_PLUS4': True}, units=[
+                profiles.UnitProfile('unit0', {'MMU_TYPE_QIDI_BOX_1_0': True}),
+                profiles.UnitProfile('unit1', {'MMU_TYPE_QIDI_BOX_1_0': True}, index=1),
+            ])
+        hh = session(profile)
+        self.addCleanup(hh.close)
+        hh.boot(calibrate=True)
+        self.assertEqual(hh.errors, [])
+        from extras.mmu.unit.mmu_toolhead_wrapper import MmuHallEndstop
+
+        first, second = hh.mmu.mmu_machine.units
+        self.assertIsNot(first, second)
+        wrapper = first.toolhead_wrapper
+        self.assertIs(second.toolhead_wrapper, wrapper)
+        self.assertEqual(wrapper.connected_units, [first, second])
+        sensor = wrapper.sensors['extruder']
+        self.assertIsInstance(sensor, MmuHallEndstop)
+        for unit in (first, second):
+            with self.subTest(unit=unit.name):
+                self.assertIs(unit.toolhead_wrapper.sensors['extruder'], sensor)
+                self.assertEqual(unit.p.extruder_homing_endstop, 'extruder')
+                for gate in range(unit.first_gate, unit.first_gate + unit.num_gates):
+                    self.assertIs(hh.mmu.sensor_manager.gate_sensors[gate]['extruder'], sensor)
+
+
 class TestLoad(Plus4Case):
 
     def test_load_homes_at_the_extruder_on_the_hall_sensor(self):
@@ -88,6 +124,36 @@ class TestUnload(Plus4Case):
         super().setUp()
         self.load()
         self.moves.clear()
+
+    def margin_warnings(self, hh=None):
+        return [line for line in (hh or self.hh).console if 'toolhead_unload_safety_margin' in line]
+
+    def test_bootup_warns_only_when_unload_margin_is_below_release_allowance(self):
+        self.assertEqual(self.margin_warnings(), [])
+        hh = session('qidi_plus4')
+        self.addCleanup(hh.close)
+        hh.boot(calibrate=True,
+                pre_bootup=lambda: setattr(hh.mmu.mmu_unit(0).p, 'toolhead_unload_safety_margin', 0.))
+        self.assertRegex(self.margin_warnings(hh)[0], r'at least \d+mm')
+
+    def test_lowering_unload_margin_at_runtime_warns(self):
+        self.hh.run_gcode('MMU_TEST_CONFIG UNIT=0 toolhead_unload_safety_margin=0')
+        self.assertTrue(self.margin_warnings())
+
+    def test_unload_margin_warning_follows_gate_speed_override(self):
+        self.unit.p.toolhead_unload_safety_margin = 0.7
+        self.mmu._warn_unload_margin_below_release_allowance(self.unit)
+        self.assertEqual(self.margin_warnings(), [])
+        self.mmu.gate_speed_override[0] = 150
+        self.mmu._warn_unload_margin_below_release_allowance(self.unit)
+        self.assertTrue(self.margin_warnings())
+
+    def test_unload_margin_warning_covers_a_hall_toolhead_sensor(self):
+        sensors = self.unit.toolhead_wrapper.sensors
+        sensors['toolhead'] = sensors.pop('extruder')
+        self.unit.p.toolhead_unload_safety_margin = 0.
+        self.mmu._warn_unload_margin_below_release_allowance(self.unit)
+        self.assertIn('toolhead sensor', self.margin_warnings()[0])
 
     def test_hall_sensor_reads_clear_after_unload(self):
         self.hh.run_gcode('MMU_UNLOAD')
