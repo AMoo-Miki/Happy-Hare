@@ -506,6 +506,29 @@ class TestCutFragmentLeftOnToolheadSensor(BeforeExtruderCutCase):
         self.assertEqual(self.mmu.filament_pos, FILAMENT_POS_LOADED)
 
 
+class TestExtruderOnlyPushbackLeavesFragmentOnToolheadSensor(BeforeExtruderCutCase):
+    # The extruder alone pushes the fragment out of the gears, so its top rests at them: it still covers the sensor
+    PROFILE = 'ercf_vvd'
+    TIP_AT_GATE = -100.0
+    BLADE_POS = 100.0               # Gears at 85.1, toolhead sensor at 75.8
+    PUSHBACK_LENGTH = 20.0
+    DISABLE_SENSORS = ('extruder',)
+    EXTRA_SYMS = {'BOOL_CUT_TIP_PUSHBACK_EXTRUDER_ONLY': True}
+
+    def test_next_load_with_the_fragment_on_the_toolhead_sensor(self):
+        self.load_with_covered_sensor()
+        self.assertEqual(self.hh.errors, [])
+        self.assertNotIn('Homing to toolhead sensor', self.traces())
+        self.assertEqual(self.mmu.filament_pos, FILAMENT_POS_LOADED)
+
+    def test_recover_leaves_the_filament_unloaded(self):
+        self.unload()
+        self.hh.sensor('toolhead').set(True)
+        self.hh.run_gcode('MMU_RECOVER')
+        self.assertEqual(self.hh.errors, [])
+        self.assertNotEqual(self.mmu.filament_pos, FILAMENT_POS_LOADED)
+
+
 class TestCutClearOfToolheadSensor(BeforeExtruderCutCase):
     PROFILE = 'ercf_vvd'
     TIP_AT_GATE = -100.0

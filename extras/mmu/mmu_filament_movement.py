@@ -1889,9 +1889,14 @@ class MmuFilamentMovement:
         position = u.extruder_wrapper.cut_fragment_position
         fragment = u.extruder_wrapper.filament_cut_fragment
         sensor_pos = u.toolhead_wrapper.p.toolhead_sensor_to_nozzle
+        gears_pos = u.toolhead_wrapper.p.toolhead_extruder_to_nozzle
         # Only a position worked out from the macro's blade_pos is good enough to overrule the sensor
-        return (position is not None and fragment > 0 and self.cut_tip_vars() is not None and
-                position - fragment <= sensor_pos <= position < u.toolhead_wrapper.p.toolhead_extruder_to_nozzle)
+        if position is None or fragment <= 0 or self.cut_tip_vars() is None:
+            return False
+        # A fragment ending at the gears is normally still in them. Pushed by the extruder alone it has left their
+        # nip (see cut_pushback_error) and rests there
+        clear_of_gears = position < gears_pos or (position == gears_pos and self.pushback_extruder_only())
+        return clear_of_gears and position - fragment <= sensor_pos <= position
 
 
     def _toolhead_sensor_reads_fragment(self):
