@@ -63,6 +63,8 @@ class MmuTestFormTipCommand(BaseCommand):
         if self.check_if_disabled(): return
 
         extruder_only = bool(gcmd.get_int('EXTRUDER_ONLY', 0, minval=0, maxval=1))
+        if mmu.gate_selected == TOOL_GATE_BYPASS:
+            extruder_only = True # The gear holds a gate's filament, not the bypass's
         reset = bool(gcmd.get_int('RESET', 0, minval=0, maxval=1))
         show = bool(gcmd.get_int('SHOW', 0, minval=0, maxval=1))
         run = bool(gcmd.get_int('RUN', 1, minval=0, maxval=1))

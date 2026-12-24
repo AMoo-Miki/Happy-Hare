@@ -3505,6 +3505,8 @@ class MmuController(MmuFilamentMovement):
         filament_temp_known = self.gate_selected >= 0 or (
             self.gate_selected == TOOL_GATE_BYPASS and bool(self.bypass_filament.get('temperature'))
         )
+        # With slicer_bypass_tool the slicer's temperature for the bypass comes before its filament's own
+        bypass_temp = self.bypass_slicer_temp() if self.gate_selected == TOOL_GATE_BYPASS else None
         residual_temp = self.mmu_unit().extruder_wrapper.get_filament_temp()
         restart_hotend_off_timer = False
         self.log_trace(
@@ -3546,12 +3548,12 @@ class MmuController(MmuFilamentMovement):
             elif self.is_printing():
                 if requested_temp < klipper_minimum_temp:
                     # Almost certainly means the initial tool change before slicer has set
-                    if filament_temp_known:
+                    if bypass_temp:
+                        new_target_temp = bypass_temp
+                        source = "bypass"
+                    elif filament_temp_known:
                         new_target_temp = gate_temp
                         source = "gatemap"
-                    elif self.gate_selected == TOOL_GATE_BYPASS and self.bypass_slicer_temp():
-                        new_target_temp = self.bypass_slicer_temp()
-                        source = "bypass"
                     else:
                         new_target_temp = self.p.default_extruder_temp
                         source = "mmu default"
@@ -3566,12 +3568,12 @@ class MmuController(MmuFilamentMovement):
                     new_target_temp = requested_temp
                     source = "current"
                 else:
-                    if filament_temp_known:
+                    if bypass_temp:
+                        new_target_temp = bypass_temp
+                        source = "bypass"
+                    elif filament_temp_known:
                         new_target_temp = gate_temp
                         source = "gatemap"
-                    elif self.gate_selected == TOOL_GATE_BYPASS and self.bypass_slicer_temp():
-                        new_target_temp = self.bypass_slicer_temp()
-                        source = "bypass"
                     else:
                         new_target_temp = self.p.default_extruder_temp
                         source = "mmu default"

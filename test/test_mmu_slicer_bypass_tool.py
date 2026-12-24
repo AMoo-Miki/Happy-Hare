@@ -414,6 +414,31 @@ class TestBypassTool(SlicerBypassCase):
         self.gcode('MMU_SLICER_TOOL_MAP TOOL=4 MATERIAL=PETG TEMP=245')
         self.assertEqual(self.mmu.bypass_slicer_temp(), 245)
 
+    def test_the_slicer_temperature_beats_the_bypass_filaments_own(self):
+        self.gcode('MMU_SLICER_TOOL_MAP RESET=1 NUM_SLICER_TOOLS=5')
+        self.gcode('MMU_SLICER_TOOL_MAP TOOL=4 MATERIAL=PETG TEMP=245')
+        self.gcode('MMU_SELECT_BYPASS')
+        heater = self.hh.printer.lookup_object('extruder').get_heater()
+        for printing in (False, True):
+            with self.subTest(printing=printing), mock.patch.object(self.mmu, 'is_printing', lambda *a, **k: printing):
+                self.mmu.bypass_filament = {'temperature': 200}
+                self.mmu._set_extruder_temperature(0)
+                self.mmu._ensure_safe_extruder_temperature(wait=False)
+                self.assertEqual(heater.target_temp, 245)
+
+    def test_testing_the_cut_on_the_bypass_never_moves_the_gear(self):
+        # The gear holds a gate's filament, not the bypass's
+        self.load_bypass()
+        moves = []
+        real = self.mmu.move_filament
+
+        def spy(trace, dist, *args, **kwargs):
+            moves.append((trace, dist, kwargs.get('motor', 'gear')))
+            return real(trace, dist, *args, **kwargs)
+        with mock.patch.object(self.mmu, 'move_filament', spy):
+            self.gcode('MMU_TEST_FORM_TIP')
+        self.assertEqual([m for m in moves if 'gear' in m[2]], [])
+
     def test_turning_it_off_drops_the_command(self):
         self.gcode('MMU_SLICER_TOOL_MAP RESET=1 NUM_SLICER_TOOLS=5')
         self.gcode('MMU_SLICER_TOOL_MAP TOOL=4 MATERIAL=PETG TEMP=245')
