@@ -93,8 +93,8 @@ class ReplayState:
                            'gate_spool_id', 'gate_speed_override', 'gate_spool_rfid', 'gate_td1_color', 'ttg_map',
                            'endless_spool_groups')
     GATE_FLOAT_ATTRIBUTES = ('gate_td', 'gate_initial_weight', 'gate_remaining_weight')
-    MACRO_VARIABLES = ('blade_pos', 'cutter_before_extruder',
-                       'cooling_tube_position', 'cooling_tube_length')
+    MACRO_VARIABLES = ('blade_pos', 'cutter_before_extruder', 'retract_length', 'pushback_length', 'rip_length',
+                       'cooling_tube_position', 'cooling_tube_length', 'cut_length')
     # Where the toolhead is sent during MMU commands, and what parking has saved
     POSITION_VARIABLES = {
         '_MMU_SEQUENCE_VARS': ('park_toolchange', 'park_runout', 'park_pause', 'park_cancel', 'park_complete',
@@ -135,7 +135,8 @@ class ReplayState:
         if not self.mmu.has_mmu_cutter:
             return None
         macro = self.mmu.printer.lookup_object('gcode_macro _MMU_SERVO_CUTTER_VARS', None)
-        return dict(blade_pos=macro.variables.get('blade_pos') if macro else None)
+        variables = macro.variables if macro else {}
+        return dict(blade_pos=variables.get('blade_pos'), cut_length=variables.get('cut_length'))
 
     def scopes(self):
         """Config section name -> state paths holding that section's parameters."""
@@ -165,6 +166,12 @@ class ReplayState:
         sensors = manager.get_sensor_states(all_sensors=True)
         active = {id(sensor) for _, sensor in manager.get_sensor_states().values()}
         units = {}
+
+        def encoder_state(encoder):
+            return plain(dict(name=encoder.name, distance=encoder.get_distance(), status=encoder.get_status(now),
+                parameters=self.select(encoder, ('resolution', 'desired_headroom',
+                    'average_samples', 'calibration_length', 'no_movement_samples', 'flowrate_samples'))))
+
         for unit in mmu.mmu_machine.units:
             encoder = unit.encoder
             buffer = unit.buffer
@@ -174,7 +181,7 @@ class ReplayState:
                 gates=list(unit.gate_range()), selector_type=unit.selector_type,
                 has_per_gate_heaters=any(unit.filament_heaters),
                 filament_always_gripped=bool(unit.filament_always_gripped),
-                toolhead=dict(name=unit.toolhead_wrapper.name),
+                toolhead=dict(name=unit.toolhead_wrapper.name, display_name=unit.toolhead_wrapper.display_name),
                 nfc_reader=unit.nfc_reader or None, has_bypass=bool(unit.has_bypass()),
                 td1_device=unit.td1_device or None, td1_devices=plain(unit.td1_devices) or None,
                 bowden_lengths=plain({str(g): unit.calibrator.get_bowden_length(g) for g in unit.gate_range()}),
@@ -182,10 +189,12 @@ class ReplayState:
                 extruder=plain(dict(name=unit.extruder_wrapper.name,
                               retracted_length=unit.extruder_wrapper.retracted_length,
                               target_temperature=mmu.printer.lookup_object(unit.extruder_wrapper.name).get_heater().target_temp,
+                              nozzle_diameter=getattr(mmu.printer.lookup_object(unit.extruder_wrapper.name), 'nozzle_diameter', None),
                               **unit.extruder_wrapper.get_status(now))),
-                encoder=None if encoder is None else plain(dict(name=encoder.name, distance=encoder.get_distance(), status=encoder.get_status(now),
-                    parameters=self.select(encoder, ('resolution', 'desired_headroom',
-                        'average_samples', 'calibration_length', 'no_movement_samples', 'flowrate_samples')))),
+                encoder=None if encoder is None else encoder_state(encoder),
+                # Only with an encoder per gate: every wheel, by name
+                **({'encoders': {e.name: dict(encoder_state(e), gates=[g for g in unit.gate_range() if unit.encoder_for(g) is e])
+                                 for e in unit.encoders}} if len(unit.encoders) > 1 else {}),
                 buffer=None if buffer is None else plain(dict(
                     name=buffer.name, **self.select(buffer, ('buffer_range', 'buffer_maxrange', 'buffer_spring_state')),
                     proportional=buffer.proportional_sensor is not None,
@@ -308,6 +317,9 @@ kept; the limit only bounds a consumer that stops acknowledging.
                 parameters = self.state_provider.static()
                 delta += changes(self.parameters, parameters)
                 self.parameters = parameters
+            elif (source['event'] in ('movement_outcome', 'selector_movement_outcome')
+                    and source['move_id'] not in self.open_moves):
+                pass  # The move began before this capture: its end is recorded as state only
             elif source['event'] not in ('gate_map_changed', 'state_changed'):  # Only the read it prompts is recorded
                 record = plain(source)
         except Exception:

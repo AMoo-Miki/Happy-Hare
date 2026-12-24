@@ -185,17 +185,37 @@ class MmuCalibrateEncoderCommand(CalibrationMixin, BaseCommand):
         # Gear moves can't push filament through the extruder gears, so only the entry sensor can stop them
         stop_sensor = SENSOR_EXTRUDER_ENTRY if mmu.sensor_manager.check_sensor(SENSOR_EXTRUDER_ENTRY) is not None else None
         bowden_length = calibrator.get_bowden_length(gate)
-        if bowden_length <= 0 and not length_given:
-            mmu.log_error("Operation not possible. Bowden length is not calibrated, so give LENGTH= shorter than your bowden")
-            return
-
         # Feed in steps until the encoder counts. Bounded by how far the encoder can be from the park, plus
         # two steps' slack for a park that sits a little further back (never less than the 60mm this used to
         # feed, plus a step to seat it), so filament that misses it (e.g. a detached PTFE tube) is not fed on
         # into the air
         step = mmu_unit.p.encoder_move_step_size
+        placed_by_hand = calibrator.check_if_not_calibrated(CALIBRATED_ENCODER, silent=True, check_gates=[gate])
+        if placed_by_hand:
+            # The first step has to show whether the filament is already past the encoder, however coarse that is
+            step = max(step, 5 * mmu_unit.encoder.get_resolution())
         dead_space = mmu.get_encoder_dead_space(park=mmu_unit.p.gate_parking_distance)
         search_max = max(60., dead_space + 2 * step)
+        first_step = step
+        if placed_by_hand:
+            # Shorter where the encoder is close, so that filament at its park doesn't reach it at once
+            first_step = max(5 * mmu_unit.encoder.get_resolution(), min(step, dead_space - mmu_unit.encoder.movement_min()))
+
+        # Filament seen to arrive is at most that step and the seating step past the encoder, plus what the
+        # encoder may miss before
+        furthest_tip = dead_space + 2 * step + mmu_unit.encoder.movement_min()
+
+        # The bowden length is to the extruder gears, so stay the homing buffer short of the entry sensor when
+        # one is fitted, else short of the gears
+        buffer = mmu_unit.p.bowden_load_homing_buffer
+        if stop_sensor or mmu_unit.p.extruder_homing_endstop == SENSOR_EXTRUDER_ENTRY:
+            buffer += mmu_unit.toolhead_wrapper.p.toolhead_entry_to_extruder
+
+        if bowden_length <= 0:
+            advice = "LENGTH= must be at least %.0fmm shorter than your bowden (gate endstop to extruder gears)" % math.ceil(mmu_unit.p.gate_parking_distance + buffer + furthest_tip)
+            if not length_given:
+                mmu.log_error("Operation not possible. Bowden length is not calibrated, so give LENGTH=. %s" % advice)
+                return
 
         try:
             mmu.calibrating = True
@@ -204,40 +224,54 @@ class MmuCalibrateEncoderCommand(CalibrationMixin, BaseCommand):
             with mmu.wrap_sync_gear_to_extruder():
                 with mmu.require_encoder():
                     advance = 0.
-                    found = False
+                    silent = 0. # How far it was fed when the encoder last stayed still
+                    found = counted = False
                     while not found and advance < search_max - 0.01:
-                        move = min(step, search_max - advance)
+                        move = min(step if advance else first_step, search_max - advance)
                         _,_,measured,_ = mmu.move_filament("Checking for filament", move)
                         advance += move
                         if measured >= mmu_unit.encoder.movement_min():
+                            if placed_by_hand and advance <= first_step:
+                                # Nothing can have parked it, so it may be any distance past the encoder and the
+                                # moves can't be bounded. Only filament seen to arrive has a known tip
+                                mmu.move_filament("Retracting filament", -advance)
+                                raise MmuError("Encoder saw filament at once, so it may already be past it. Pull the filament back until its end is more than %.0fmm before the encoder and try again" % first_step)
                             # Seat the tip past the encoder so the calibration's return moves can't pull it
                             # out. The encoder must see most of this step, else the count was stray and the
                             # search goes on (so the most fed is search_max plus this one step)
+                            counted = True
                             searched = advance
                             _,_,seated,_ = mmu.move_filament("Seating filament in encoder", step)
                             advance += step
                             found = seated >= step * 0.5
+                        else:
+                            silent = advance
 
                     if not found:
                         mmu.move_filament("Retracting filament", -advance)
+                        if counted:
+                            raise MmuError("Encoder counted, but less than half of what was fed (%.1fmm in all). Check the encoder type and resolution, that the filament isn't slipping and that the bowden is attached, then try again" % advance)
                         raise MmuError("Filament not detected in encoder after %.1fmm. Ensure filament is available and the bowden is attached, then try again" % advance)
 
                     # Filament parked at the gate can't reach the encoder in less than the dead space (a step's
-                    # slack for the park). Earlier means it was further along, and then its moves can't be bounded
-                    if searched < dead_space - step:
+                    # slack for the park). Earlier means it was further along, and then its moves can't be bounded.
+                    tip = advance
+                    extra = 0.
+                    if placed_by_hand:
+                        # Until the encoder is calibrated nothing can park the filament (MMU_PRELOAD refuses): then
+                        # it only has to start short of the encoder, so the distance fed doesn't tell where its tip is.
+                        # Seating it may have taken more than the one step (e.g. with the wrong encoder resolution)
+                        extra = max(0., advance - silent - 2 * step)
+                        tip = max(advance, furthest_tip + extra)
+                    elif searched < dead_space - step:
                         mmu.move_filament("Retracting filament", -advance)
                         raise MmuError("Encoder saw filament after %.1fmm but it is %.1fmm from the park. Filament is not where it was parked: unload it and try again" % (searched, dead_space))
 
-                    # The tip is now 'advance' from the park. Keep the calibration moves short of the extruder.
+                    # The tip is now 'tip' from the park. Keep the calibration moves short of the extruder.
                     # The early check above lets a tip through up to two steps ahead of the park, which the
                     # homing buffer and the entry sensor (if fitted) cover
                     if bowden_length > 0:
-                        # The bowden length is to the extruder gears, so stay the homing buffer short of
-                        # the entry sensor when one is fitted, else short of the gears
-                        buffer = mmu_unit.p.bowden_load_homing_buffer
-                        if stop_sensor or mmu_unit.p.extruder_homing_endstop == SENSOR_EXTRUDER_ENTRY:
-                            buffer += mmu_unit.toolhead_wrapper.p.toolhead_entry_to_extruder
-                        room = bowden_length - mmu_unit.p.gate_parking_distance - buffer - advance
+                        room = bowden_length - mmu_unit.p.gate_parking_distance - buffer - tip
                         if room < 2 * step:
                             mmu.move_filament("Parking filament", -advance)
                             raise MmuError("Only %.1fmm of bowden ahead of the encoder, too little to calibrate over" % room)
@@ -245,7 +279,11 @@ class MmuCalibrateEncoderCommand(CalibrationMixin, BaseCommand):
                             mmu.log_always("Calibrating over %.1fmm, not %.1fmm: that is all the bowden allows before the extruder" % (room, length))
                             length = room
                     else:
-                        mmu.log_warning("Bowden length is not calibrated, so LENGTH=%.1fmm can't be checked against it" % length)
+                        length -= extra # The advice doesn't include it
+                        if placed_by_hand and length < 2 * step:
+                            mmu.move_filament("Parking filament", -advance)
+                            raise MmuError("Only %.1fmm of LENGTH left after seating the filament, too little to calibrate over" % length)
+                        mmu.log_warning("Bowden length is not calibrated, so LENGTH=%.1fmm can't be checked against it. %s" % (length, advice))
 
                     stopped = self._calibrate_encoder(length, repeats, min_speed, max_speed, accel, save, stop_sensor=stop_sensor)
                     _,_,_,_ = mmu.move_filament("Parking filament", -advance)
@@ -466,7 +504,7 @@ class MmuCalibrateBowdenCommand(CalibrationMixin, BaseCommand):
         )
         can_auto_calibrate = mmu_unit.has_encoder() or can_use_sensor
 
-        if not can_auto_calibrate and not manual:
+        if not can_auto_calibrate and not manual and not collision:
             mmu.log_always(
                 "No encoder or extruder entry sensor available.\n"
                 "Use manual calibration method:\n"
@@ -476,9 +514,20 @@ class MmuCalibrateBowdenCommand(CalibrationMixin, BaseCommand):
             return
 
         extruder_homing_max = gcmd.get_float('HOMING_MAX', 150, above=0.)
-        approx_bowden_length = gcmd.get_float('BOWDEN_LENGTH', mmu_unit.p.bowden_homing_max if (manual or can_use_sensor) else None, above=0.)
+        use_collision = not manual and (collision or not can_use_sensor)
+        approx_bowden_length = gcmd.get_float('BOWDEN_LENGTH', None if use_collision else mmu_unit.p.bowden_homing_max, above=0.)
         if approx_bowden_length is None:
             raise gcmd.error("Must specify 'BOWDEN_LENGTH=x' where x is slightly LESS than your estimated bowden length to give room for homing")
+
+        if use_collision:
+            if not mmu_unit.has_encoder():
+                raise gcmd.error("Collision calibration requires an encoder. Use sensor or manual calibration instead")
+            if mmu.drive(gate).tmc_obj() is None and mmu_unit.p.extruder_collision_homing_current < 100:
+                mmu.log_warning(
+                    "Warning: no gear current control so 'extruder_collision_homing_current' of %d%% cannot be applied. "
+                    "Collision detection may be less reliable" % mmu_unit.p.extruder_collision_homing_current)
+        elif gcmd.get('BOWDEN_LENGTH', None) is None:
+            mmu.log_always("BOWDEN_LENGTH not specified, using 'bowden_homing_max' of %.1fmm as the homing limit" % approx_bowden_length)
 
         try:
             with mmu.wrap_sync_gear_to_extruder():

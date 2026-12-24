@@ -138,6 +138,34 @@ class TestGcodeTelemetry(unittest.TestCase):
             self.run_gcode('G90\nM82\nG92 E100\nG1 E102 F300\nM83\nG1 E-1\nM221 S200\nG1 E3')
         self.assertEqual([r['actual_mm'] for r in self.outcomes()], [2, -1, 6])
 
+    def test_relative_extrusion_is_read_under_the_name_kalico_and_older_klipper_use(self):
+        move = self.hh.printer.lookup_object('gcode_move')
+        telemetry = self.hh.mmu.gcode_telemetry
+        original = telemetry.original
+        def older(gcmd):
+            # The fake's own handler reads the current name
+            move.allow_absolute_extrude = move.__dict__.pop('absolute_extrude')
+            try:
+                return original(gcmd)
+            finally:
+                move.absolute_extrude = move.__dict__.pop('allow_absolute_extrude')
+        self.run_gcode('G90\nM83\nG1 E4 F300')
+        self.records.clear()
+        move.absolute_extrude = move.__dict__.pop('allow_absolute_extrude')
+        with mock.patch.object(telemetry, 'original', older):
+            self.run_gcode('G1 E10')
+        move.allow_absolute_extrude = move.__dict__.pop('absolute_extrude')
+        self.assertEqual([r['requested_mm'] for r in self.records if r['event'] == 'movement_start'], [10])
+
+    def test_a_failure_while_observing_leaves_the_move_to_klipper(self):
+        stepper = self.hh.printer.lookup_object('toolhead').get_extruder().extruder_stepper.stepper
+        before = stepper.get_mcu_position()
+        # Something the observation reads is not what it expects
+        self.hh.printer.lookup_object('gcode_move').axis_map = None
+        self.run_gcode('M83\nG1 E5 F300')
+        self.assertAlmostEqual((stepper.get_mcu_position()-before)*stepper.get_step_dist(), 5, places=2)
+        self.assertEqual(self.outcomes(), [])
+
     def test_unowned_greenlet_and_non_extrusion_commands_are_excluded(self):
         self.hh.mmu.psm.print_state = "printing"
         self.run_gcode('M83')

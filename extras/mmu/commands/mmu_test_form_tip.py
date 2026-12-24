@@ -63,6 +63,8 @@ class MmuTestFormTipCommand(BaseCommand):
         if self.check_if_disabled(): return
 
         extruder_only = bool(gcmd.get_int('EXTRUDER_ONLY', 0, minval=0, maxval=1))
+        if mmu.gate_selected == TOOL_GATE_BYPASS:
+            extruder_only = True # The gear holds a gate's filament, not the bypass's
         reset = bool(gcmd.get_int('RESET', 0, minval=0, maxval=1))
         show = bool(gcmd.get_int('SHOW', 0, minval=0, maxval=1))
         run = bool(gcmd.get_int('RUN', 1, minval=0, maxval=1))
@@ -99,7 +101,7 @@ class MmuTestFormTipCommand(BaseCommand):
                 param = param[9:]
             if param in gcode_vars.variables:
                 gcode_vars.variables[param] = self._fix_type(value)
-            elif param not in ["reset", "show", "run"]:
+            elif param not in ["reset", "show", "run", "extruder_only"]:
                 mmu.log_error("Variable '%s' is not defined for '%s' macro" % (param, mmu.p.form_tip_macro))
 
         # Actually run the macro in test mode (then eject) unless strangely run from a print job
@@ -118,11 +120,17 @@ class MmuTestFormTipCommand(BaseCommand):
                     before_extruder = mmu.cutter_before_extruder()
                     synced = mmu.reset_sync_gear_to_extruder(not extruder_only and (before_extruder or mmu.mmu_unit().p.sync_form_tip), force_grip=True)
                     test = not mmu.is_in_print()
-                    _,remaining,_ = mmu._do_form_tip(test=test)
+                    pushback = mmu.cut_pushback_length(live=True) if mmu.cut_tip_vars() is not None else None
+                    park_pos, remaining, reported = mmu._do_form_tip(test=test)
+
+                    if before_extruder and reported:
+                        mmu._verify_cut_before_extruder(park_pos, extruder_only=extruder_only)
+                    position = mmu.cut_fragment_position(park_pos, pushback, extruder_only) if reported else None
 
                     # Any cut fragment stays in the toolhead for the next load to push through
-                    color = mmu.gate_color[mmu.gate_selected] if mmu.gate_selected >= 0 else ''
-                    mmu.mmu_unit().extruder_wrapper.set_filament_cut_fragment(remaining, color)
+                    color = mmu.active_filament.get('color', '')
+                    mmu.mmu_unit().extruder_wrapper.set_filament_cut_fragment(remaining, color, position=position)
+                    mmu._record_residual_filament()
 
                     # Eject only after the macro's movement has been measured
                     if test:

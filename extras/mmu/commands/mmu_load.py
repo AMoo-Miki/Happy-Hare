@@ -79,13 +79,7 @@ class MmuLoadCommand(BaseCommand):
                     mmu._note_toolchange("> %s" % mmu.selected_tool_string())
 
                     if extruder_only:
-                        # The filament pushes out what the last one left in the extruder, as a full load's does
-                        try:
-                            mmu.toolchange_purge_volume, mmu._slicer_purge_volume, mmu._material_purge_volume = mmu._calc_purge_volume(mmu._last_tool, mmu.tool_selected)
-                            mmu.load_sequence(bowden_move=0., extruder_only=True, purge=do_purge)
-                        finally:
-                            mmu.toolchange_purge_volume = mmu._slicer_purge_volume = mmu._material_purge_volume = 0.
-                            mmu._purge_remaining = 0.
+                        mmu._load_extruder_only(do_purge)
 
                     else:
                         mmu._next_tool = mmu.tool_selected # Valid only during the load process - cleared in _continue_after()
@@ -104,5 +98,4 @@ class MmuLoadCommand(BaseCommand):
             ee = mmu.mmu_error_from(ee)
             mmu.handle_mmu_error(ee.with_context("Occurred when loading tool: %s" % mmu._last_toolchange))
             if mmu.tool_selected == TOOL_GATE_BYPASS:
-                # With slicer_bypass_tool a bypass is loaded or it is not: a failed load is not "unknown"
-                mmu.set_filament_pos_state(mmu.failed_bypass_load_pos() if mmu.bypass_tool() >= 0 else FILAMENT_POS_UNKNOWN)
+                mmu._recover_failed_bypass_load()

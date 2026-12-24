@@ -330,6 +330,7 @@ VARS_MMU_BYPASS_FLUSH_OWED           = "mmu_state_bypass_flush_owed"      # slic
 VARS_MMU_BYPASS_SLOW_LOAD_OWED       = "mmu_state_bypass_slow_load_owed"  # slicer_bypass_tool: the first gate load after the bypass homes slowly to the entry sensor
 VARS_MMU_BYPASS_PATH_UNVERIFIED      = "mmu_state_bypass_path_unverified" # slicer_bypass_tool: the toolhead path may still hold bypass filament until a person confirms it is clear
 VARS_MMU_FILAMENT_CUT_FRAGMENT       = "mmu_state_filament_cut_fragment"
+VARS_MMU_FILAMENT_CUT_FRAGMENT_POSITION = "mmu_state_filament_cut_fragment_position"
 VARS_MMU_FILAMENT_REMAINING          = "mmu_state_filament_remaining"   # Legacy name of cut fragment: non-namespaced copy still written for UIs, namespaced copy only read as fallback
 VARS_MMU_FILAMENT_REMAINING_COLOR    = "mmu_state_filament_remaining_color"
 VARS_MMU_FILAMENT_REMAINING_MATERIAL = "mmu_state_filament_remaining_material"

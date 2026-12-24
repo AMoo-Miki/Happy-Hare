@@ -12,6 +12,7 @@
 
 import logging
 import unittest
+from unittest import mock
 
 from test.hh import profiles, session
 
@@ -199,11 +200,12 @@ class TestDefaultIsUnchanged(SlicerBypassCase):
         self.gcode('MMU_BYPASS_CLEAR')
         self.assertEqual(self.hh.errors, [])
 
-    def test_recover_keeps_its_sensor_inference_for_the_bypass(self):
+    def test_recover_from_the_entry_sensor_alone_does_not_claim_a_load(self):
+        # Only filament at the entry sensor: it can't show that the nozzle was reached
         self.load_bypass()
         self.mmu.set_filament_pos_state(FILAMENT_POS_UNLOADED, silent=True)
         self.gcode('MMU_RECOVER', settle=1.0)
-        self.assertEqual(self.mmu.filament_pos, FILAMENT_POS_LOADED)
+        self.assertEqual(self.mmu.filament_pos, FILAMENT_POS_UNLOADED)
 
     def test_recover_does_not_change_another_gate_when_the_bypass_is_selected(self):
         # The bypass is gate -2, and gate_status[-2] is gate 2 on a 4-gate unit. (set_gate_status() already ignores a
@@ -411,6 +413,31 @@ class TestBypassTool(SlicerBypassCase):
         self.gcode('MMU_SLICER_TOOL_MAP RESET=1 NUM_SLICER_TOOLS=5')
         self.gcode('MMU_SLICER_TOOL_MAP TOOL=4 MATERIAL=PETG TEMP=245')
         self.assertEqual(self.mmu.bypass_slicer_temp(), 245)
+
+    def test_the_slicer_temperature_beats_the_bypass_filaments_own(self):
+        self.gcode('MMU_SLICER_TOOL_MAP RESET=1 NUM_SLICER_TOOLS=5')
+        self.gcode('MMU_SLICER_TOOL_MAP TOOL=4 MATERIAL=PETG TEMP=245')
+        self.gcode('MMU_SELECT_BYPASS')
+        heater = self.hh.printer.lookup_object('extruder').get_heater()
+        for printing in (False, True):
+            with self.subTest(printing=printing), mock.patch.object(self.mmu, 'is_printing', lambda *a, **k: printing):
+                self.mmu.bypass_filament = {'temperature': 200}
+                self.mmu._set_extruder_temperature(0)
+                self.mmu._ensure_safe_extruder_temperature(wait=False)
+                self.assertEqual(heater.target_temp, 245)
+
+    def test_testing_the_cut_on_the_bypass_never_moves_the_gear(self):
+        # The gear holds a gate's filament, not the bypass's
+        self.load_bypass()
+        moves = []
+        real = self.mmu.move_filament
+
+        def spy(trace, dist, *args, **kwargs):
+            moves.append((trace, dist, kwargs.get('motor', 'gear')))
+            return real(trace, dist, *args, **kwargs)
+        with mock.patch.object(self.mmu, 'move_filament', spy):
+            self.gcode('MMU_TEST_FORM_TIP')
+        self.assertEqual([m for m in moves if 'gear' in m[2]], [])
 
     def test_turning_it_off_drops_the_command(self):
         self.gcode('MMU_SLICER_TOOL_MAP RESET=1 NUM_SLICER_TOOLS=5')
@@ -2464,14 +2491,14 @@ class TestRound3Guards(SlicerBypassCase):
         self.assertFalse(suggests)
 
     def test_the_option_is_refused_without_a_bypass_unit(self):
-        self.mmu.mmu_machine.unit_with_bypass = None
-        self.assertEqual(self.mmu.refresh_bypass_tool(), -1)
-        self.logged_startup_problem('bypass')
+        with mock.patch.object(type(self.mmu.mmu_machine), 'unit_with_bypass', None):
+            self.assertEqual(self.mmu.refresh_bypass_tool(), -1)
+            self.logged_startup_problem('bypass')
 
     def test_the_option_is_refused_when_the_entry_sensor_is_not_on_the_bypass(self):
-        self.mmu.sensor_manager.bypass_sensors_map.pop('extruder')
-        self.assertEqual(self.mmu.refresh_bypass_tool(), -1)
-        self.logged_startup_problem('entry sensor')
+        with mock.patch.object(type(self.mmu.sensor_manager), 'bypass_sensors_map', {}):
+            self.assertEqual(self.mmu.refresh_bypass_tool(), -1)
+            self.logged_startup_problem('entry sensor')
 
     def test_a_gate_only_user_is_not_vetoed_by_a_disabled_entry_sensor(self):
         self.gcode('MMU_SELECT GATE=2', settle=3.0)

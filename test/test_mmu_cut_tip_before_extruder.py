@@ -35,6 +35,7 @@ from test.hh import profiles, session
 
 logging.getLogger().setLevel(logging.CRITICAL)
 
+FILAMENT_POS_UNKNOWN = -1
 FILAMENT_POS_UNLOADED = 0
 FILAMENT_POS_END_BOWDEN = 4
 FILAMENT_POS_HOMED_ENTRY = 5
@@ -138,6 +139,16 @@ class BeforeExtruderCutCase(unittest.TestCase):
         start = len(self.hh.gcode.executed)
         self.hh.run_gcode('MMU_UNLOAD')
         return self.hh.gcode.executed[start:]
+
+    def load_with_covered_sensor(self, unload=True):
+        if unload:
+            self.unload()
+            self.assert_unloaded()
+        self.moves.clear()
+        # The model has no fragment, so press the sensor as the extruder load starts
+        load_extruder = self.mmu._load_extruder
+        self.mmu._load_extruder = lambda *a, **k: (self.hh.sensor('toolhead').set(True), load_extruder(*a, **k))[1]
+        self.hh.run_gcode('MMU_LOAD')
 
     def traces(self):
         return [m[0] for m in self.moves]
@@ -386,17 +397,142 @@ class TestCutFragmentLeftOnToolheadSensor(BeforeExtruderCutCase):
     PUSHBACK_LENGTH = 20.0          # Fragment [20, 80] still across the toolhead sensor at 75.8
     DISABLE_SENSORS = ('extruder',)
 
-    # KNOWN ISSUE: the pushback is assumed to clear the toolhead sensor. If it doesn't, the
-    # fragment trips the "Possible toolhead sensor malfunction" check on the next load
-    @unittest.expectedFailure
-    def test_next_load_with_the_fragment_on_the_toolhead_sensor(self):
+    def test_restart_restores_fragment_position_until_next_load(self):
         self.unload()
+        self.assert_unloaded()
+        path = self.hh.save_variables.filename
+
+        def restart(previous):
+            previous.settle(1.)
+            hh = session(self.hh.profile)
+            self.addCleanup(hh.close)
+            hh._mmu_vars_copy = lambda: path
+            hh.boot(calibrate=True, selected_gate=0,
+                    pre_bootup=lambda: hh.sensor('toolhead').set(True) if previous is self.hh else None)
+            self.assertEqual(hh.errors, [])
+            return hh
+
+        hh = restart(self.hh)
+        self.assertEqual(hh.mmu.filament_pos, FILAMENT_POS_UNLOADED)
+        extruder = hh.mmu.mmu_unit(0).extruder_wrapper
+        self.assertAlmostEqual(extruder.filament_cut_fragment, self.fragment)
+        self.assertEqual(extruder.cut_fragment_position, self.BLADE_POS - self.PUSHBACK_LENGTH)
+        hh.run_gcode('MMU_SENSORS SENSOR=extruder ENABLE=0')
+        hh.place_filament(0, position=self.fil.tip[0])
+        hh.heat_extruder(220)
+        load = hh.mmu._load_extruder
+        def covered(*args, **kwargs):
+            hh.sensor('toolhead').set(True)
+            return load(*args, **kwargs)
+        with mock.patch.object(hh.mmu, '_load_extruder', side_effect=covered):
+            hh.run_gcode('MMU_LOAD')
+        self.assertEqual(hh.errors, [])
+        self.assertEqual(hh.mmu.filament_pos, FILAMENT_POS_LOADED)
+        restored = restart(hh).mmu.mmu_unit(0).extruder_wrapper
+        self.assertEqual(restored.filament_cut_fragment, 0.)
+        self.assertIsNone(restored.cut_fragment_position)
+
+    def test_restart_after_an_interrupted_unload_is_not_loaded(self):
+        self.unload()
+        self.mmu.set_filament_pos_state(FILAMENT_POS_UNKNOWN)
+        path = self.hh.save_variables.filename
+        self.hh.settle(1.)
+        hh = session(self.hh.profile)
+        self.addCleanup(hh.close)
+        hh._mmu_vars_copy = lambda: path
+
+        def pre_bootup():
+            hh.sensor('toolhead').set(True)
+            hh.run_gcode('MMU_SENSORS SENSOR=extruder ENABLE=0')
+
+        hh.boot(calibrate=True, selected_gate=0, pre_bootup=pre_bootup)
+        self.assertEqual(hh.errors, [])
+        self.assertEqual(hh.mmu.mmu_unit(0).extruder_wrapper.cut_fragment_position, self.BLADE_POS - self.PUSHBACK_LENGTH)
+        self.assertNotEqual(hh.mmu.filament_pos, FILAMENT_POS_LOADED)
+
+    def test_extruder_only_cut_leaves_the_fragment_at_the_gears(self):
+        self.hh.run_gcode('MMU_UNLOAD EXTRUDER_ONLY=1')
+        self.assertTrue(any("couldn't follow the pushback" in w for w in self.warnings), self.warnings)
+        self.assertGreater(self.extruder.filament_cut_fragment, 0.)
+        self.assertEqual(self.extruder.cut_fragment_position, self.unit.toolhead_wrapper.p.toolhead_extruder_to_nozzle)
+
+    def test_load_after_test_form_tip_with_the_fragment_on_the_toolhead_sensor(self):
+        self.hh.run_gcode('MMU_TEST_FORM_TIP')
         self.assertEqual(self.hh.errors, [])
-        # The model has no fragment, so press the sensor as the extruder load starts
-        load_extruder = self.mmu._load_extruder
-        self.mmu._load_extruder = lambda *a, **k: (self.hh.sensor('toolhead').set(True), load_extruder(*a, **k))[1]
-        self.hh.run_gcode('MMU_LOAD')
+        self.assertIn(('Verifying cut with encoder', -15.0, 'gear'), self.moves)
+        self.assertEqual(self.extruder.cut_fragment_position, self.BLADE_POS - self.PUSHBACK_LENGTH)
+        self.hh.place_filament(0, position=-3.)
+        self.load_with_covered_sensor(unload=False)
         self.assertEqual(self.hh.errors, [])
+        self.assertEqual(self.mmu.filament_pos, FILAMENT_POS_LOADED)
+
+    def test_load_trusts_the_sensor_over_a_position_estimated_without_a_blade_pos(self):
+        self.unload()
+        self.assert_unloaded()
+        # As a cutting macro with no blade_pos would leave it: the position is only an estimate
+        del self.hh.printer.lookup_object('gcode_macro _MMU_CUT_TIP_VARS').variables['blade_pos']
+        self.load_with_covered_sensor(unload=False)
+        self.assertTrue(any('toolhead sensor malfunction' in e for e in self.hh.errors), self.hh.errors)
+
+    def test_a_fragment_left_in_the_gears_does_not_explain_the_sensor(self):
+        self.unload()
+        self.assertTrue(self.mmu._fragment_covers_toolhead_sensor())
+        self.extruder.cut_fragment_position = self.unit.toolhead_wrapper.p.toolhead_extruder_to_nozzle
+        self.assertFalse(self.mmu._fragment_covers_toolhead_sensor())
+
+    def test_extruder_only_test_form_tip_leaves_the_fragment_at_the_gears(self):
+        self.hh.run_gcode('MMU_TEST_FORM_TIP EXTRUDER_ONLY=1')
+        self.assertGreater(self.extruder.filament_cut_fragment, 0.)
+        self.assertEqual(self.extruder.cut_fragment_position, self.unit.toolhead_wrapper.p.toolhead_extruder_to_nozzle)
+
+    def test_recover_leaves_the_filament_unloaded(self):
+        self.unload()
+        self.hh.run_gcode('MMU_RECOVER')
+        baseline = self.mmu.filament_pos
+        self.hh.sensor('toolhead').set(True)
+        self.hh.run_gcode('MMU_RECOVER')
+        self.assertEqual(self.hh.errors, [])
+        self.assertEqual(self.mmu.filament_pos, baseline)
+        self.assertNotEqual(baseline, FILAMENT_POS_LOADED)
+
+    def test_status_reports_the_fragment_position(self):
+        self.unload()
+        self.assertEqual(self.extruder.get_status(0)['filament_cut_fragment_position'], self.BLADE_POS - self.PUSHBACK_LENGTH)
+        self.load_with_covered_sensor()
+        self.assertIsNone(self.extruder.get_status(0)['filament_cut_fragment_position'])
+
+    def test_next_load_with_the_fragment_on_the_toolhead_sensor(self):
+        self.load_with_covered_sensor()
+        self.assertEqual(self.hh.errors, [])
+        self.assertNotIn('Homing to toolhead sensor', self.traces())
+        self.assertAlmostEqual(self.fil.tip[0] + self.fragment + 2., self.nozzle, delta=0.5)
+        self.assertIsNone(self.extruder.cut_fragment_position)
+        self.assertAlmostEqual(self.load_length()[0], 85.1 - self.fragment - 2., places=1)
+        self.assertEqual(self.extruder.filament_cut_fragment, 0.)
+        self.assertEqual(self.mmu.filament_pos, FILAMENT_POS_LOADED)
+
+
+class TestExtruderOnlyPushbackLeavesFragmentOnToolheadSensor(BeforeExtruderCutCase):
+    # The extruder alone pushes the fragment out of the gears, so its top rests at them: it still covers the sensor
+    PROFILE = 'ercf_vvd'
+    TIP_AT_GATE = -100.0
+    BLADE_POS = 100.0               # Gears at 85.1, toolhead sensor at 75.8
+    PUSHBACK_LENGTH = 20.0
+    DISABLE_SENSORS = ('extruder',)
+    EXTRA_SYMS = {'BOOL_CUT_TIP_PUSHBACK_EXTRUDER_ONLY': True}
+
+    def test_next_load_with_the_fragment_on_the_toolhead_sensor(self):
+        self.load_with_covered_sensor()
+        self.assertEqual(self.hh.errors, [])
+        self.assertNotIn('Homing to toolhead sensor', self.traces())
+        self.assertEqual(self.mmu.filament_pos, FILAMENT_POS_LOADED)
+
+    def test_recover_leaves_the_filament_unloaded(self):
+        self.unload()
+        self.hh.sensor('toolhead').set(True)
+        self.hh.run_gcode('MMU_RECOVER')
+        self.assertEqual(self.hh.errors, [])
+        self.assertNotEqual(self.mmu.filament_pos, FILAMENT_POS_LOADED)
 
 
 class TestCutClearOfToolheadSensor(BeforeExtruderCutCase):
@@ -405,6 +541,11 @@ class TestCutClearOfToolheadSensor(BeforeExtruderCutCase):
     BLADE_POS = 100.0               # Gears at 85.1, toolhead sensor at 75.8
     PUSHBACK_LENGTH = 30.0          # Fragment [10, 70] clears the toolhead sensor
     DISABLE_SENSORS = ('extruder',)
+
+    def test_fragment_clear_of_sensor_cannot_explain_a_trigger(self):
+        self.load_with_covered_sensor()
+        self.assertTrue(any('Possible toolhead sensor malfunction' in e for e in self.hh.errors))
+        self.assertEqual(self.load_length(), [])
 
     def test_toolhead_sensor_homes_the_next_load(self):
         self.unload()

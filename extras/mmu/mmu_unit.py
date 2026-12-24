@@ -507,26 +507,46 @@ class MmuUnit:
         else:
             logging.info("MMU: - No mmu_leds specified")
 
-        # Load optional mmu_encoder (can be a shared encoder so check for existence first)
-        self.encoder = None
-        encoder_name = config.get('encoder', None)
-        if encoder_name:
-            section = 'mmu_encoder %s' % encoder_name
-            self.encoder = self.printer.lookup_object(section, None)
-            if not self.encoder:
-                if config.has_section(section):
-                    c = config.getsection(section)
-                    self.encoder = MmuEncoder(c, self, self.p)
-                    self.printer.add_object(c.get_name(), self.encoder) # Must register
-                    logging.info("MMU: Created: [%s]" % c.get_name())
-                else:
-                    raise config.error("Encoder section [%s] not found!" % section)
-            else:
-                self.encoder.add_unit(self)
+        # Load optional mmu_encoder(s). 'encoder' names one encoder that every gate shares (which
+        # may itself be shared with another unit, so check for existence first), or one encoder
+        # per gate for a unit with a wheel on each. Each physical encoder is one MmuEncoder with
+        # its own resolution, calibration and measurement state; gates sharing one physical
+        # encoder reference the same object
+        self.encoders = []              # Distinct encoders, in gate order
+        self.encoders_by_gate = []      # Local gate -> MmuEncoder (or empty without an encoder)
+        encoder_names = config.getlist('encoder', None)
+        if encoder_names:
+            if len(encoder_names) not in (1, self.num_gates):
+                raise config.error(
+                    "[%s] encoder: name one encoder for every gate, or one per gate (%d), not %d"
+                    % (config.get_name(), self.num_gates, len(encoder_names)))
+            for encoder_name in encoder_names:
+                section = 'mmu_encoder %s' % encoder_name
+                encoder = self.printer.lookup_object(section, None)
+                if not encoder:
+                    if config.has_section(section):
+                        c = config.getsection(section)
+                        encoder = MmuEncoder(c, self, self.p)
+                        self.printer.add_object(c.get_name(), encoder) # Must register
+                        logging.info("MMU: Created: [%s]" % c.get_name())
+                    else:
+                        raise config.error("Encoder section [%s] not found!" % section)
+                elif encoder not in self.encoders:
+                    encoder.add_unit(self)
+                if encoder not in self.encoders:
+                    self.encoders.append(encoder)
+                self.encoders_by_gate.append(encoder)
+            if len(encoder_names) == 1:
+                self.encoders_by_gate *= self.num_gates
         else:
             logging.info("MMU: - No mmu_encoder specified")
             self.calibrator.mark_calibrated(CALIBRATED_ENCODER)
         self._check_encoder_capabilities(config)
+        # The encoders were not known when the parameters loaded
+        try:
+            self.p._validate_gate_endstop_to_encoder(self.p.gate_endstop_to_encoder)
+        except ValueError as e:
+            raise config.error("[%s] %s" % (config.get_name(), e))
 
         # Load optional sync-feedback mmu_buffer (can be a shared buffer so check for existence first)
         self.buffer = None
@@ -574,7 +594,7 @@ class MmuUnit:
             self.sensors,
             self.espooler,
             self.leds,
-            self.encoder,
+            *self.encoders,
             self.buffer,
             self.sync_feedback,
             self.environment_manager,
@@ -606,7 +626,7 @@ class MmuUnit:
                     [self.sensors.shared_exit_sensor],
                     [self.buffer.compression_sensor] if self.buffer else [],
                     [self.buffer.tension_sensor] if self.buffer else [],
-                    [self.encoder.endstop_sensor] if self.encoder else [],
+                    [encoder.endstop_sensor for encoder in self.encoders],
                     (self.toolhead_wrapper.sensors or {}).values(),
                 )
 
@@ -796,7 +816,60 @@ class MmuUnit:
         return self.buffer is not None
 
     def has_encoder(self):
-        return self.encoder is not None
+        return bool(self.encoders)
+
+
+    def encoder_for(self, gate):
+        """The encoder that measures 'gate' (a global gate of this unit), or None."""
+        if not self.encoders:
+            return None
+        if self.owns_gate(gate):
+            return self.encoders_by_gate[self.local_gate(gate)]
+        return self.encoders[0]     # Bypass, unknown or another unit's gate
+
+
+    def encoder_path_is_private(self, gate, other_gate):
+        """
+        True if 'gate' can be homed into its encoder while 'other_gate' is loaded: each has its
+        own wheel, and gate_post_encoder_clearance (the path past a wheel before the gates
+        merge, 0 or less if not known) covers the furthest that a preload, an NFC neighbor
+        eviction or an NFC scan can push the filament.
+        """
+        if not (self.owns_gate(gate) and self.owns_gate(other_gate)):
+            return False
+        if self.encoder_for(gate) is self.encoder_for(other_gate):
+            return False
+        p = self.p
+        if p.gate_post_encoder_clearance <= 0:
+            return False
+        window = p.nfc_gate_jog_scan_window
+        reach = max(
+            p.gate_homing_max * p.gate_load_attempts + (max(window[1], 0.) if window else 0.),
+            p.gate_preload_homing_max * p.gate_preload_attempts,
+        )
+        if any(window):
+            # A scan homes forward again from its datum to re-park
+            reach = max(reach, 2 * p.gate_homing_max)
+        if p.gate_post_encoder_clearance < reach:
+            self.mmu.log_debug(
+                "gate_post_encoder_clearance (%.1fmm) is less than the %.1fmm that homing gate %d "
+                "can reach past its encoder" % (p.gate_post_encoder_clearance, reach, gate))
+            return False
+        return True
+
+
+    @property
+    def encoder(self):
+        """
+        The encoder in use: the selected gate's while this unit has it selected, else the
+        unit's first. With one encoder for every gate (the usual case) that is always the same
+        object, so code written for one encoder per unit keeps working unchanged.
+        """
+        if not self.encoders:
+            return None
+        if len(self.encoders) == 1:
+            return self.encoders[0]
+        return self.encoder_for(self.mmu_machine.mmu_controller.gate_selected)
 
 
     # The encoder as a homing endstop, which an encoder whose counts arrive late can't do well
@@ -807,9 +880,13 @@ class MmuUnit:
         Uses the encoder's counter backend doesn't support (an analog one: its counts arrive
         after the move) are opt-in: off by default, honoured with a warning when set explicitly
         in [mmu_unit_parameters]. Only a default that would use one unasked stops the start.
+        With an encoder per gate, each of them is checked.
         """
-        encoder = self.encoder
-        if encoder is None or (encoder.supports_homing() and encoder.supports_move_validation()):
+        for encoder in self.encoders:
+            self._check_one_encoder(config, encoder)
+
+    def _check_one_encoder(self, config, encoder):
+        if encoder.supports_homing() and encoder.supports_move_validation():
             return
         params = config.getsection('mmu_unit_parameters %s' % self.name)
         present = {str(o).strip().lower() for o in params.get_prefix_options('')}
@@ -861,7 +938,7 @@ class MmuUnit:
         return bool(self.fans)
 
     def has_bypass(self):
-        return self.show_bypass
+        return self.mmu_machine.unit_with_bypass is self
 
     def has_filament_buffer(self):
         return self.filament_buffer
@@ -887,7 +964,7 @@ class MmuUnit:
         if not isinstance(gate, int): return False
         if gate == TOOL_GATE_UNKNOWN:
             return True
-        if gate == TOOL_GATE_BYPASS and self.selector.has_bypass():
+        if gate == TOOL_GATE_BYPASS and self.selector.has_bypass() and self.has_bypass():
             return True
         return (self.first_gate <= gate < self.first_gate + self.num_gates)
 
@@ -1180,7 +1257,7 @@ class MmuUnit:
             'variable_bowden_lengths': self.variable_bowden_lengths,
             'require_bowden_move': self.require_bowden_move,
             'filament_always_gripped': self.filament_always_gripped,
-            'has_bypass': self.show_bypass,
+            'has_bypass': self.has_bypass(),
             'can_crossload': self.can_crossload,
             'multi_gear': self.multigear,
             'filament_buffer': self.filament_buffer,
@@ -1195,6 +1272,10 @@ class MmuUnit:
             # Per-gate heater/sensors
             unit_info['environment_sensors'] = self.environment_sensors
             unit_info['filament_heaters'] = self.filament_heaters
+
+        if len(self.encoders) > 1:
+            # Per-gate encoders, each a [mmu_encoder] object with its own status
+            unit_info['encoders'] = [encoder.name for encoder in self.encoders_by_gate]
 
         if self.fan:
             unit_info['fan'] = self.fan

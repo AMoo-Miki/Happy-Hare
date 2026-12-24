@@ -22,7 +22,7 @@ config SW2
     def_bool y if MMU_HAS_SENSOR_TOOLHEAD && PIN_TOOLHEAD_SENSOR = ""
 
 config SW3
-    def_bool y if MMU_HAS_SENSOR_EXTRUDER && !MMU_HAS_HALL_EXTRUDER_SENSOR && PIN_EXTRUDER_SENSOR = ""
+    def_bool y if MMU_HAS_SENSOR_EXTRUDER && !CHOICE_EXTRUDER_SENSOR_TYPE_HALL && PIN_EXTRUDER_SENSOR = ""
 
 config SW4
     def_bool y if MMU_HAS_BLOBIFIER && MMU_HAS_BLOBIFIER_BUCKET_SWITCH && \
@@ -52,7 +52,7 @@ config SW8
     def_bool y if BOOL_CUSTOM_SAVE_VARIABLES
 
 config SW9
-    def_bool y if MMU_HAS_SENSOR_EXTRUDER && MMU_HAS_HALL_EXTRUDER_SENSOR && \
+    def_bool y if MMU_HAS_SENSOR_EXTRUDER && CHOICE_EXTRUDER_SENSOR_TYPE_HALL && \
         (PIN_HALL_ADC1 = "" || PIN_HALL_ADC2 = "")
 
 
@@ -64,7 +64,7 @@ config SW9
 config SHOW_PER_UNIT_WARNINGS
   bool
   depends on !MULTI_UNIT_ENTRY_POINT
-  @repeat var=i min=1 max=35@
+  @repeat var=i min=1 max=37@
     default y if W$(i)
   @endrepeat@
 
@@ -100,8 +100,14 @@ config W7
 @endrepeat@
 
 config W8
-    def_bool y if MMU_HAS_ENCODER && !MMU_SHARED_ENCODER && \
+    def_bool y if MMU_HAS_ENCODER && !MMU_SHARED_ENCODER && !MMU_HAS_PER_GATE_ENCODERS && \
         ((PIN_ENCODER = "" && !CHOICE_ENCODER_TYPE_ANALOG) || (PIN_ENCODER_ANALOG = "" && CHOICE_ENCODER_TYPE_ANALOG))
+
+@repeat var=i min=0 max=$(max_gate)@
+config W8
+    def_bool y if MMU_HAS_ENCODER && !MMU_SHARED_ENCODER && MMU_HAS_PER_GATE_ENCODERS && PARAM_NUM_GATES > $(i) && !ENCODER_GATE_SHARES_$(i) && \
+        ((PIN_ENCODER_$(i) = "" && !CHOICE_ENCODER_TYPE_ANALOG_$(i)) || (PIN_ENCODER_ANALOG_$(i) = "" && CHOICE_ENCODER_TYPE_ANALOG_$(i)))
+@endrepeat@
 
 config W9
     def_bool y if MMU_HAS_SENSOR_SHARED_EXIT && PIN_SHARED_EXIT_SENSOR = ""
@@ -175,11 +181,11 @@ config W20
 
 config W21
     def_bool y if MMU_HAS_HEATER && !MMU_HAS_PER_GATE_CONFIG && !CUSTOM_HEATER_FAN_SETUP && \
-        !MMU_HAS_HEATER_FANS
+        !CUSTOM_HEATER_FAN_INCLUDED && !MMU_HAS_HEATER_FANS
 
 config W21
     def_bool y if MMU_HAS_HEATER && MMU_HAS_HEATER_FANS && !MMU_HAS_PER_GATE_CONFIG && \
-        !CUSTOM_HEATER_FAN_SETUP && PIN_HEATER_FAN = ""
+        !CUSTOM_HEATER_FAN_SETUP && !CUSTOM_HEATER_FAN_INCLUDED && PIN_HEATER_FAN = ""
 
 @repeat var=i min=0 max=$(max_gate)@
 config W21
@@ -285,6 +291,28 @@ config W34
 config W35
     def_bool y if PARAM_NUM_GATES > $(max_gates)
 
+# An encoder per gate is on its gate's own path, so before a shared exit
+config W36
+    def_bool y if MMU_HAS_ENCODER && MMU_HAS_PER_GATE_ENCODERS && !MMU_SHARED_ENCODER && \
+        CHOICE_GATE_HOMING_ENDSTOP_SHARED_EXIT && PARAM_GATE_ENDSTOP_TO_ENCODER >= 0
+
+# A bridge port takes one reader. Gates naming the same reader are one reader, which
+# also rules out a gate paired with itself
+config W37
+    bool
+@repeat var=i min=0 max=$(max_gate)@
+    default y if CHOICE_NFC_READER_TYPE_PN532_MCU_UART && CHOICE_NFC_READER_TYPE_PN532_MCU_UART_$(i) && \
+        PARAM_NFC_READER != PARAM_NFC_READER_$(i) && \
+        PARAM_NFC_READER_UART_MCU = PARAM_NFC_READER_UART_MCU_$(i) && \
+        PARAM_NFC_READER_UART_CHANNEL = PARAM_NFC_READER_UART_CHANNEL_$(i)
+  @repeat var=j min=$(i) max=$(max_gate)@
+    default y if CHOICE_NFC_READER_TYPE_PN532_MCU_UART_$(i) && CHOICE_NFC_READER_TYPE_PN532_MCU_UART_$(j) && \
+        PARAM_NFC_READER_$(i) != PARAM_NFC_READER_$(j) && \
+        PARAM_NFC_READER_UART_MCU_$(i) = PARAM_NFC_READER_UART_MCU_$(j) && \
+        PARAM_NFC_READER_UART_CHANNEL_$(i) = PARAM_NFC_READER_UART_CHANNEL_$(j)
+  @endrepeat@
+@endrepeat@
+
 
 
 # -------------------------------------
@@ -343,5 +371,7 @@ if SHOW_PER_UNIT_WARNINGS || SHOW_SHARED_WARNINGS
     comment "Buffer name is blank or another unit's buffer name [Buffer config]"               if W33
     comment "Encoder name is blank or another unit's encoder name [Encoder config]"            if W34
     comment "More gates than the $(max_gates) menuconfig can configure: ./install.sh -g <gates>" if W35
+    comment "Per-gate encoders are before a shared exit: gate endstop to encoder must be < 0"  if W36
+    comment "Two NFC readers use the same MCU UART port [NFC reader h/w config]"                if W37
   endif
 endif

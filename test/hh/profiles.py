@@ -153,6 +153,7 @@ def clone_across_units(name, base, unit_names, description=''):
 BOXTURTLE = Profile(
     'boxturtle',
     syms={
+        'PARAM_TOOLHEAD_DISPLAY_NAME': 'Stealthburner Clockwork2 Rapido HF',
         'MMU_TYPE_BOX_TURTLE_1_0': True,
         # Match the physical BoxTurtle split explicitly in the simulator:
         # normal loading homes at the shared hub, while crossload/preload uses
@@ -415,6 +416,24 @@ NFC_PN532_UART_PER_GATE = BOXTURTLE.derive(
               '/dev/serial/by-id/usb-1a86_USB_Serial-if00-port0'},
     description='BoxTurtle 1.0 (4 gates) · NFC per-gate PN532/UART (gate 0) + RC522 · buffer · form tip')
 
+NFC_PN532_MCU_UART = BOXTURTLE.derive(
+    'nfc_pn532_mcu_uart',
+    syms={'MMU_HAS_NFC_READER': True, 'MMU_HAS_COMMON_NFC_READER': True,
+          'CHOICE_NFC_READER_TYPE_PN532_MCU_UART': True,
+          'PARAM_NFC_READER_UART_MCU': 'rfid',
+          'PARAM_NFC_READER_UART_CHANNEL': 0},
+    description='BoxTurtle + common PN532 on an externally defined UART bridge MCU')
+
+# Keep the bridge MCU outside the generated config, just as a user would. These
+# profiles cover real template generation; transport/driver boot is tested with
+# a reactive MCU in test_mmu_nfc_mcu_uart.py, not a nonexistent bridge firmware.
+NFC_PN532_MCU_UART_PER_GATE = BOXTURTLE.derive(
+    'nfc_pn532_mcu_uart_per_gate',
+    syms=dict({'MMU_HAS_NFC_READER': True, 'MMU_HAS_PER_GATE_NFC_READERS': True},
+              **{'CHOICE_NFC_READER_TYPE_PN532_MCU_UART_%d' % i: True
+                 for i in range(4)}),
+    description='BoxTurtle + four PN532 readers on the four channels of one UART HUB')
+
 # PN532 over SPI: a chip whose DEFAULT transport is i2c, on the SPI branch of the
 # template. RC522/PN5180 get away without an `interface:` key because spi is their
 # default; a pn532 does not, and without it klippy quietly builds an I2C reader and
@@ -470,6 +489,7 @@ NFC_SPOOLMAN_SHARED = NFC_SINGLE.derive(
 TRADRACK = Profile(
     'tradrack',
     syms={
+        'PARAM_TOOLHEAD_DISPLAY_NAME': 'A4T WWBMG Dragon HF MZE',
         'MMU_TYPE_TRADRACK_1_0': True,
         # The one profile where Spoolman decides what is in each gate
         'CHOICE_SPOOLMAN_SUPPORT_PULL': True,
@@ -495,6 +515,7 @@ TRADRACK_ENCODER = TRADRACK.derive(
 THREE_MS = Profile(
     '3ms',
     syms={
+        'PARAM_TOOLHEAD_DISPLAY_NAME': 'AntHead WWG2 Revo Voron',
         'CHOICE_SPOOLMAN_SUPPORT_PUSH': True,
         'MMU_TYPE_3MS_1_0': True,
         'BOARD_TYPE_MMB_2_0': True,
@@ -543,7 +564,8 @@ THREE_MS = Profile(
 # unique - tradrack and ercf_vvd's ERCF unit render 0 too - but on those it means a servo lift.
 CHAMELEON = Profile(
     'chameleon',
-    syms={'CHOICE_SPOOLMAN_SUPPORT_PUSH': True,
+    syms={'PARAM_TOOLHEAD_DISPLAY_NAME': 'Diploduct BMG Ender 3 V2',
+          'CHOICE_SPOOLMAN_SUPPORT_PUSH': True,
           'MMU_TYPE_3D_CHAMELEON_1_0': True,
           'BOARD_TYPE_MMB_2_0': True,
           'MMU_HAS_SENSOR_SHARED_EXIT': True,
@@ -559,7 +581,8 @@ CHAMELEON = Profile(
 # needs, for the same reason: the type selects no sensor of its own.
 HTLF = Profile(
     'htlf',
-    syms={'CHOICE_SPOOLMAN_SUPPORT_PUSH': True,
+    syms={'PARAM_TOOLHEAD_DISPLAY_NAME': 'XOL Metrix Sherpa Mini CNC Rapido 1 UHF',
+          'CHOICE_SPOOLMAN_SUPPORT_PUSH': True,
           'MMU_TYPE_HTLF_1_0': True,
           'BOARD_TYPE_ERB_2': True,
           'MMU_HAS_SENSOR_SHARED_EXIT': True},
@@ -570,7 +593,8 @@ HTLF = Profile(
 # the same complete, ordinary setup a user must choose in menuconfig.
 PICO_MMU = Profile(
     'pico_mmu',
-    syms={'CHOICE_SPOOLMAN_SUPPORT_PUSH': True,
+    syms={'PARAM_TOOLHEAD_DISPLAY_NAME': 'E34M1 Sherpa Mini Alps v6',
+          'CHOICE_SPOOLMAN_SUPPORT_PUSH': True,
           'MMU_TYPE_PICO_MMU_1_0': True,
           'BOARD_TYPE_MMB_2_0': True,
           'MMU_HAS_SENSOR_SHARED_EXIT': True},
@@ -578,7 +602,8 @@ PICO_MMU = Profile(
 
 MMX = Profile(
     'mmx',
-    syms={'CHOICE_SPOOLMAN_SUPPORT_PUSH': True,
+    syms={'PARAM_TOOLHEAD_DISPLAY_NAME': 'Ender3 V3 KE',
+          'CHOICE_SPOOLMAN_SUPPORT_PUSH': True,
           'MMU_TYPE_MMX_1_0': True,
           'BOARD_TYPE_MMB_2_0': True,
           'MMU_HAS_SENSOR_SHARED_EXIT': True},
@@ -606,6 +631,7 @@ KMS = Profile(
 NIGHT_OWL = Profile(
     'night_owl',
     syms={
+        'PARAM_TOOLHEAD_DISPLAY_NAME': 'Stealthburner G2E Dragon HF',
         'CHOICE_SPOOLMAN_SUPPORT_PUSH': True,
         'MMU_TYPE_NIGHT_OWL_1_0': True,
         'MMU_HAS_NFC_READER': True,
@@ -628,24 +654,18 @@ max_temp: 70
 """},
     description='Night Owl 1.0 (2 gates) · NFC shared PN532 · TD-1 bowden · buffer · form tip')
 
-# QIDI Box: fixed STM32F401xC controller, four hardware-current-controlled gear
-# drivers, shared hub endstop, tension feedback, and an extruder-entry sensor on
-# the separate THR toolhead MCU. Exercise the normal optional environment-sensor
-# and heater setup without relying on external objects hidden in the harness.
+# QIDI Box at its shipped defaults: fixed STM32F401xC controller, four hardware-current-
+# controlled gear drivers, shared hub endstop, the buffer hub's tension feedback, the dryer
+# heater and environment sensor, and the default Q2 toolhead with its cutter and an
+# extruder-entry sensor on the separate THR toolhead MCU.
 QIDI = Profile(
     'qidi',
     syms={
+        'PARAM_TOOLHEAD_DISPLAY_NAME': 'QIDI Q1 Pro',
         'CHOICE_SPOOLMAN_SUPPORT_PUSH': True,
         'MMU_TYPE_QIDI_BOX_1_0': True,
-        'TOOLHEAD_TYPE_QIDI_Q1_PRO': True,
-        'MMU_HAS_TOOLHEAD_CUTTER': True,
-        'BOOL_CUT_TIP_CUTTER_BEFORE_EXTRUDER': True,
-        # Simulator geometry: blade 5mm before the Q1 Pro's 75mm gear-to-nozzle reference.
-        'VAR_CUT_TIP_BLADE_POS': 80,
-        'VAR_CUT_TIP_RETRACT_LENGTH': 20,
-        'VAR_CUT_TIP_PUSHBACK_LENGTH': 12,
     },
-    description='QIDI Box 1.0 (4 gates) · NFC per-pair RC522 · buffer · cut tip before extruder',
+    description='QIDI Box 1.0 (4 gates) · NFC per-pair RC522 · buffer · cut tip',
     # Keep a compact simulated internal leg and ~750 mm hub-to-extruder leg.
     # Preload uses the production homing limit to find the shared hub sensor,
     # then retracts to park clear of the shared path.
@@ -660,7 +680,7 @@ QIDI = Profile(
     })
 
 # QIDI Box on a QIDI Plus4, with the Plus4 toolhead preset left at its defaults: the
-# extruder-entry sensor is the hall-effect filament width sensor on the printer's main MCU
+# extruder-entry sensor is the hall-effect filament width sensor on the toolhead MCU
 # (MmuHallEndstop over two ADC pins, driven by the harness from filament position), the
 # cutter blade sits before the extruder gears, and the Plus4 hub's filament motion sensor
 # on PB0 is the encoder (no buffer).
@@ -682,6 +702,26 @@ QIDI_PLUS4 = Profile(
         'extruder': 900.0 - 24.0,
     })
 
+# The Plus4 machine with an encoder on every gate instead of the hub's motion sensor: four
+# wheels on spare Box inputs, each ahead of the point where the gates merge. Per-gate
+# encoders as menuconfig generates them, on a machine that also has the hall sensor.
+QIDI_PLUS4_ENCODER_PER_GATE = QIDI_PLUS4.derive(
+    'qidi_plus4_encoder_per_gate',
+    syms={
+        'MMU_HAS_PER_GATE_ENCODERS': True,
+        'PIN_ENCODER_0': 'unit0:PA1',
+        'PIN_ENCODER_1': 'unit0:PA2',
+        'PIN_ENCODER_2': 'unit0:PA3',
+        'PIN_ENCODER_3': 'unit0:PA4',
+    },
+    description='QIDI Box 1.0 (4 gates), Plus4 · NFC RC522 · encoder per gate · cut tip before extruder',
+    filament_layout={
+        'mmu_shared_exit': 150.0,
+        'mmu_encoder': 100.0,
+        'extruder_entry': 900.0,
+        'extruder': 900.0 - 24.0,
+    })
+
 # QuattroBox v2 on its Chameleon X5 board, which supplies nearly everything as defaults: eject
 # buttons, a Binky encoder at the hub, a proportional buffer on the T2 port, the heater on HEAT0
 # averaging two Generic 3950 (100K NTC, beta 3950) thermistors, a Chamber BME280 as the
@@ -697,6 +737,7 @@ QIDI_PLUS4 = Profile(
 QUATTROBOX_V2 = Profile(
     'quattrobox_v2',
     syms={
+        'PARAM_TOOLHEAD_DISPLAY_NAME': 'Afterburner Clockwork Dragon HF',
         'CHOICE_SPOOLMAN_SUPPORT_PUSH': True,
         'MMU_FAMILY_QUATTRO_BOX': True,
         'MMU_TYPE_QUATTRO_BOX_2_0': True,
@@ -731,16 +772,15 @@ QIDI_BLOBIFIER = QIDI.derive(
         'MMU_HAS_BLOBIFIER': True,
         'PIN_BLOBIFIER_SERVO': 'PA1',
         'PIN_BLOBIFIER_BUCKET_SWITCH': '^PA2',
-        # Simulator geometry: blade halfway down the 75mm from gears to nozzle, cutting 2.5mm.
-        'BOOL_CUT_TIP_CUTTER_BEFORE_EXTRUDER': False,
-        'VAR_CUT_TIP_BLADE_POS': 37.5,
-        'VAR_CUT_TIP_RETRACT_LENGTH': 35,
+        # Simulator geometry: retract to 2.5mm short of the blade (55mm) for a quicker purge
+        'VAR_CUT_TIP_RETRACT_LENGTH': 52.5,
     },
     description='QIDI Box 1.0 (4 gates) · NFC per-pair RC522 · buffer · cut tip · Blobifier purge')
 
 EMU = Profile(
     'emu',
-    syms={'CHOICE_SPOOLMAN_SUPPORT_PUSH': True,
+    syms={'PARAM_TOOLHEAD_DISPLAY_NAME': 'AntHead WWBMG Rapido 2 HF',
+          'CHOICE_SPOOLMAN_SUPPORT_PUSH': True,
           'MMU_TYPE_EMU_1_0': True, 'MMU_HAS_HEATER': True},
     description='EMU 1.0 (5 gates) · analog buffer · form tip')
 
@@ -1253,6 +1293,7 @@ BOXTURTLE_MAX_GATES = BOXTURTLE.derive(
 # deliberately absent: one is synthetic and the other needs EXTRA_EXTRUDER_STUB. So is the
 # TD-1 profile with no scanner, which runs as a plain BoxTurtle.
 CONSOLE_PROFILES = (ERCF_VVD, ERCF_QUATTROBOX, BOXTURTLE2_ERCF, ERCF_MMU_CUTTER, BOXTURTLE, TRADRACK, TRADRACK_ENCODER, THREE_MS, CHAMELEON, HTLF, PICO_MMU, MMX, KMS, NIGHT_OWL, QIDI, QIDI_BLOBIFIER, QIDI_PLUS4,
+                    QIDI_PLUS4_ENCODER_PER_GATE,
                     QUATTROBOX_V2, EMU, EMU_EBB, EMU_EMB_C, ENCODER,
                     NFC_SINGLE, NFC_PER_GATE, NFC_PER_GATE_SPARSE, NFC_NEIGHBOR_CHECK,
                     NFC_NEIGHBOR_EVICT, NFC_GATE_CLEAR,
@@ -1266,7 +1307,8 @@ CONSOLE_PROFILES = (ERCF_VVD, ERCF_QUATTROBOX, BOXTURTLE2_ERCF, ERCF_MMU_CUTTER,
 PROFILES = {p.name: p for p in CONSOLE_PROFILES +
             (BOXTURTLE_TEST, ERCF_VVD_BUFFERS, ERCF_VVD_DUAL_EXTRUDER, ENCODER_SHARED, ENCODER_ANALOG,
              TD1_UNCONFIGURED,
-             TRADRACK_MAX_GATES, BOXTURTLE_MAX_GATES)}
+             TRADRACK_MAX_GATES, BOXTURTLE_MAX_GATES,
+             NFC_PN532_MCU_UART, NFC_PN532_MCU_UART_PER_GATE)}
 
 
 def get(name):

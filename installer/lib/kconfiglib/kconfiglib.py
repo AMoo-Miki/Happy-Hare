@@ -599,6 +599,10 @@ def expand_value_markup(kconf, text):
 # MMU_UNITS, KLIPPER_HOME, ...) cannot be renamed this way - that needs a
 # pass that rewrites the file itself.
 HH_RENAMED_SYMBOLS = {
+    # v4.3: _MMU_PURGE's extra length takes the name Blobifier uses for the same thing.
+    "VAR_PURGE_EXTRA_PURGE_LENGTH":          "VAR_PURGE_PURGE_LENGTH_ADDITION",
+    # v4.3: Blobifier's modifier became Happy Hare's purge matrix multiplier.
+    "VAR_BLOBIFIER_PURGE_LENGTH_MODIFIER":   "PARAM_PURGE_VOLUME_MULTIPLIER",
     # v4.x: the Blobifier stepper dropped its "STEPPER" infix so the TMC
     # driver definitions could be shared with the gear and selector steppers.
     # The infix was never consistent - the chip-identity symbols
@@ -664,6 +668,10 @@ del _gate, _line
 # Bool symbols replaced by a choice: old name -> (member_when_y, member_when_n).
 # Preserves both explicit y and explicit n from saved .mmu_config files.
 HH_BOOL_TO_CHOICE = {
+    "MMU_HAS_HALL_EXTRUDER_SENSOR": (
+        "CHOICE_EXTRUDER_SENSOR_TYPE_HALL",
+        "CHOICE_EXTRUDER_SENSOR_TYPE_SWITCH",
+    ),
     "OPTION_QIDI_BOX_BUFFER": (
         "CHOICE_QIDI_BOX_HUB_BUFFER",
         "CHOICE_QIDI_BOX_HUB_MOTION_SENSOR",
@@ -7716,6 +7724,9 @@ def _kept_config_string(sym):
 
     prefix = sym.kconfig.config_prefix
     val = sym.user_value
+    # Earlier selections can still have user_value=y after a choice changes.
+    if sym.choice and sym.choice.user_selection is not None and sym.orig_type is BOOL:
+        val = 2 if sym.choice.user_selection is sym else 0
     if sym.orig_type is BOOLINT:
         return "{}{}={}\n".format(prefix, sym.name, "1" if val else "0")
 

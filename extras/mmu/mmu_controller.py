@@ -53,11 +53,11 @@ class MmuController(MmuFilamentMovement):
         self.gcode_move = self.printer.load_object(config, 'gcode_move')
 
         self.num_gates = self.mmu_machine.num_gates
-        self.toolchange_retract = 0.            # Set from mmu_macro_vars
         self.toolchange_purge_volume = 0.       # During toolchange, the total calculated purge volume
         self._slicer_purge_volume = 0.          # During toolchange, the slicer contributed part of purge volume
         self._material_purge_volume = 0.        # During toolchange, the material change contributed part of purge volume
-        self._purge_remaining = 0.              # During toolchange, filament left in the hotend (cut fragment + residual) the purge volume covers
+        self._purge_residual_length = 0.        # During toolchange, the toolhead residual counted in purge volume
+        self._purge_fragment_length = 0.        # During toolchange, the cut fragment counted in purge volume
         self._standalone_sync = False           # Used to indicate synced extruder intention whilst out of print
         self.klipper_idle_timeout = None        # Printer's own [idle_timeout], captured on connect
         self.homing = None                      # Active homing target for status subscribers
@@ -148,6 +148,7 @@ class MmuController(MmuFilamentMovement):
         self.printer.register_event_handler('klippy:disconnect', self.handle_disconnect)
         self.printer.register_event_handler('klippy:ready', self.handle_ready)
         self.printer.register_event_handler('mmu:unit_selected', self._handle_unit_selected)
+        self.printer.register_event_handler('mmu:gate_selected', self._handle_gate_selected)
 
 
     def reinit(self):
@@ -259,12 +260,6 @@ class MmuController(MmuFilamentMovement):
         self.telemetry_api.start(self.p.default_telemetry_mode)
         self.refresh_bypass_tool() # Before the persisted state: its bypass flags depend on it
 
-        # Pull retraction length from macro config
-        sequence_vars_macro = self.printer.lookup_object("gcode_macro _MMU_SEQUENCE_VARS", None)
-        if sequence_vars_macro:
-            park_toolchange = sequence_vars_macro.variables.get('park_toolchange', [0])
-            self.toolchange_retract = park_toolchange[-1] if isinstance(park_toolchange, (list, tuple)) else float(park_toolchange)
-
         # Restore state (only if fully calibrated)
         self._load_persisted_state()
 
@@ -365,6 +360,24 @@ class MmuController(MmuFilamentMovement):
         self.reactor.register_callback(lambda pt: self.psm.print_event("__MMU_BOOTUP"), waketime)
 
 
+    def _warn_unload_margin_below_release_allowance(self, u):
+        gates = range(u.first_gate, u.first_gate + u.num_gates)
+        speed = u.p.virtual_sensor_homing_speed * max(self.gate_speed_override[g] for g in gates) / 100.
+        margin = u.p.toolhead_unload_safety_margin
+        for name in (SENSOR_EXTRUDER_ENTRY, SENSOR_TOOLHEAD):
+            sensor = u.toolhead_wrapper.sensors.get(name)
+            if sensor is None:
+                continue
+            allowance = sensor.release_margin(speed)
+            if margin < allowance:
+                self.log_warning(
+                    f"Warning: {u.name} toolhead_unload_safety_margin ({margin:.1f}mm) is below the "
+                    f"{name} sensor release allowance ({allowance:.1f}mm at {speed:.0f}mm/s homing).\n"
+                    f"Raise toolhead_unload_safety_margin to at least {math.ceil(allowance)}mm or reverse "
+                    f"homing may end before the sensor reports the filament clear."
+                )
+
+
     cmd_MMU_BOOTUP_help = "Internal commands to complete bootup of MMU"
     def cmd_MMU_BOOTUP(self, gcmd):
         self.log_to_file(gcmd.get_commandline())
@@ -400,6 +413,10 @@ class MmuController(MmuFilamentMovement):
 
             self.log_bypass_startup_warnings()
 
+            # A reverse homing move can end before a lagging (hall) sensor reports clear
+            for u in self.mmu_machine.units:
+                self._warn_unload_margin_below_release_allowance(u)
+
             # Splash...
             version = "v" + self.mmu_machine.happy_hare_version
             msg = (
@@ -413,6 +430,11 @@ class MmuController(MmuFilamentMovement):
             )
             self.log_always(msg, color=True)
 
+            for unit in self.mmu_machine.units:
+                if unit.selector.has_bypass() and not unit.has_bypass():
+                    self.log_info("Bypass position on %s is not used because the bypass belongs to %s" % (
+                        unit.name, self.mmu_machine.unit_with_bypass.name))
+
             # Use per gate sensors to adjust gate map
             self.gate_maps.validate_gate_status()
 
@@ -424,27 +446,21 @@ class MmuController(MmuFilamentMovement):
                     self._set_gate_selected(validated_gate)
 
                 # Sanity check filament pos based only on non-intrusive tests and recover if necessary.
-                # Sensors after the bowden all seeing filament suggest it is loaded, but an extruder
-                # entry sensor sits before the gears, so on its own it can't overrule a recorded
-                # unload: a bypass unload leaves the free end in it for the user to pull out. Only
-                # a toolhead sensor, past the gears, proves the filament is in the extruder
+                # An extruder entry sensor sits before the gears, so on its own it can't overrule a recorded
+                # unload: only a toolhead sensor, past the gears, proves the filament is in the extruder
                 persisted_unloaded = self.filament_pos == FILAMENT_POS_UNLOADED
                 past_gears = self.sensor_manager.check_sensor(SENSOR_TOOLHEAD)
-
-                if self.bypass_tool() >= 0 and self.gate_selected == TOOL_GATE_BYPASS:
-                    # A bypass is LOADED only if a load sequence (or a person) said so and its filament is still
-                    # at the entry sensor. A sensor never makes it LOADED
-                    keep = self.filament_pos == FILAMENT_POS_LOADED and self.sensor_manager.check_sensor(SENSOR_EXTRUDER_ENTRY) is True
-                    self.set_filament_pos_state(FILAMENT_POS_LOADED if keep else FILAMENT_POS_UNLOADED, silent=True)
-
-                elif self.sensor_manager.check_all_sensors_after(
+                # A toolhead sensor resting on the cut fragment says nothing about the filament
+                reads_fragment = self._toolhead_sensor_reads_fragment()
+                if self.gate_selected == TOOL_GATE_BYPASS:
+                    self.recover_filament_pos(can_heat=False, silent=True)
+                elif (reads_fragment and persisted_unloaded
+                        and not self.sensor_manager.check_any_sensors_in_path(exclude=SENSOR_TOOLHEAD)):
+                    self.log_debug("Keeping unloaded state because the cut fragment covers the toolhead sensor")
+                elif not reads_fragment and self.sensor_manager.check_all_sensors_after(
                     FILAMENT_POS_END_BOWDEN, self.gate_selected
                 ) and (not persisted_unloaded or past_gears):
                     self.set_filament_pos_state(FILAMENT_POS_LOADED, silent=True)
-
-                elif persisted_unloaded and self.gate_selected == TOOL_GATE_BYPASS and not past_gears:
-                    # The bypass has no gate to park at: filament short of the gears is unloaded
-                    pass
 
                 elif (
                     (self.filament_pos == FILAMENT_POS_LOADED and
@@ -580,6 +596,16 @@ class MmuController(MmuFilamentMovement):
         return command.split()[0] if command else ""
 
 
+    @property
+    def toolchange_retract(self):
+        """
+        Retraction length of a toolchange park, as _MMU_SEQUENCE_VARS has it now
+        """
+        sequence_vars = self.printer.lookup_object("gcode_macro _MMU_SEQUENCE_VARS", None)
+        park_toolchange = sequence_vars.variables.get('park_toolchange', 0) if sequence_vars else 0
+        return float(park_toolchange[-1] if isinstance(park_toolchange, (list, tuple)) else park_toolchange)
+
+
     def _park_state_macro(self):
         """
         The parking macro holding retracted_length: park_macro when it replaces _MMU_PARK, else _MMU_PARK,
@@ -681,6 +707,42 @@ class MmuController(MmuFilamentMovement):
                 and str(self.cut_tip_vars().get('pushback_extruder_only', False)).lower() == 'true')
 
 
+    def cut_pushback_length(self, live=False):
+        cut_vars = self.cut_tip_vars()
+        u = self.mmu_unit()
+        toolhead = u.toolhead_wrapper.p
+        # As _MMU_CUT_TIP limits it: to the retract left after what is already retracted
+        if live:
+            retracted = (self.park_retracted_length() + u.extruder_wrapper.filament_cut_fragment
+                         + toolhead.toolhead_residual_filament)
+        else:
+            retracted = toolhead.toolhead_residual_filament + self.toolchange_retract
+        effective_retract = float(cut_vars.get('retract_length', 0)) - retracted
+        return min(float(cut_vars.get('pushback_length', 0)), effective_retract)
+
+
+    def cut_fragment_position(self, park_pos, pushback, extruder_only=False):
+        """
+        Estimated cut end of the fragment after the pushback, in mm from the nozzle
+
+        Args:
+            park_pos: Distance of the upstream filament end from the nozzle reported by the cut.
+            pushback: cut_pushback_length(live=True) as read before the cut (None without a blade_pos).
+            extruder_only: The gear didn't follow the extruder.
+        """
+        cut_vars = self.cut_tip_vars()
+        if cut_vars is None:
+            # A macro with no blade_pos: the fragment is taken to lie directly below the filament end
+            return park_pos
+        if self.cutter_before_extruder():
+            if extruder_only or self.pushback_extruder_only():
+                # The extruder alone carries the fragment only until its cut end leaves the gears
+                return self.mmu_unit().toolhead_wrapper.p.toolhead_extruder_to_nozzle
+            return park_pos - pushback
+        # The filament end is a rip above the fragment when the pushback starts
+        return park_pos - max(pushback, float(cut_vars.get('rip_length', 0)))
+
+
     def cut_pushback_error(self, live=False):
         """
         With the blade before the extruder the pushback must carry the cut fragment past the gears (or,
@@ -696,14 +758,7 @@ class MmuController(MmuFilamentMovement):
         toolhead = u.toolhead_wrapper.p
         tetn = toolhead.toolhead_extruder_to_nozzle
         blade_pos = float(cut_vars['blade_pos'])
-        # As _MMU_CUT_TIP limits it: to the retract left after what is already retracted
-        if live:
-            retracted = (self.park_retracted_length() + u.extruder_wrapper.filament_cut_fragment
-                         + toolhead.toolhead_residual_filament)
-        else:
-            retracted = toolhead.toolhead_residual_filament + self.toolchange_retract
-        effective_retract = float(cut_vars.get('retract_length', 0)) - retracted
-        pushback = min(float(cut_vars.get('pushback_length', 0)), effective_retract)
+        pushback = self.cut_pushback_length(live)
         if self.pushback_extruder_only():
             # The extruder drives the fragment, its top left by the rip, until it leaves the gear nip.
             # The clearance covers the length the gears grip and the geometry's tolerance
@@ -892,7 +947,7 @@ class MmuController(MmuFilamentMovement):
             gate = self.gate_selected
         mmu_unit = self.mmu_unit(gate)
         if mmu_unit:
-            return mmu_unit.encoder
+            return mmu_unit.encoder_for(gate)
         return None
 
 
@@ -901,6 +956,9 @@ class MmuController(MmuFilamentMovement):
 
 
     def can_use_encoder(self, gate=None):
+        if gate is None: gate = self.gate_selected
+        if gate == TOOL_GATE_BYPASS:
+            return False # Bypass filament never passes an encoder
         return self.has_encoder(gate) and self.mmu_unit(gate).p.encoder_move_validation
 
 
@@ -930,7 +988,6 @@ class MmuController(MmuFilamentMovement):
             'slicer_purge': self.slicer_purge,
             'toolchange_purge_volume': self.toolchange_purge_volume,
             'toolchange_material_purge_volume': self._material_purge_volume,
-            'toolchange_purge_remaining': self._purge_remaining,
             'purge_change_min_volume': self.p.purge_change_min_volume,
             'last_toolchange': self._last_toolchange,
             'operation': self.saved_toolhead_operation,
@@ -1493,7 +1550,7 @@ class MmuController(MmuFilamentMovement):
         if not is_empty and pos != FILAMENT_POS_UNKNOWN:
             encoder_str = (
                 " {1}(e:%.1fmm){0}" % self.get_encoder_distance(dwell=None)
-                if self.has_encoder() and self.mmu_unit().p.encoder_move_validation
+                if self.has_encoder() and self.mmu_unit().p.encoder_move_validation and self.gate_selected != TOOL_GATE_BYPASS
                 else ""
             )
             parts.append(" {5}%.1fmm{6}%s" % (self.drive().get_filament_position(), encoder_str))
@@ -3163,6 +3220,12 @@ class MmuController(MmuFilamentMovement):
         self._apply_flowguard_scope()
 
 
+    def _handle_gate_selected(self, gate, prev_gate):
+        # With an encoder per gate the selected gate's wheel is the one to watch
+        if len(self.mmu_unit().encoders) > 1 or TOOL_GATE_BYPASS in (gate, prev_gate):
+            self._apply_flowguard_scope()
+
+
     def _apply_flowguard_scope(self, eventtime=None):
         """
         FlowGuard raises clog/tangle without consulting the sensor arming, and it is per-unit,
@@ -3171,7 +3234,9 @@ class MmuController(MmuFilamentMovement):
         between units (e.g. an encoder) ends up armed for the selected unit.
         """
         eventtime = self.reactor.monotonic() if eventtime is None else eventtime
-        active_unit = self.mmu_unit() if self.filament_monitoring_enabled else None
+        # Bypass filament passes no encoder or buffer, so there is nothing for FlowGuard to watch
+        monitored = self.filament_monitoring_enabled and self.gate_selected != TOOL_GATE_BYPASS
+        active_unit = self.mmu_unit() if monitored else None
 
         for unit in self.mmu_machine.units:
             if unit is not active_unit:
@@ -3200,6 +3265,30 @@ class MmuController(MmuFilamentMovement):
         try:
             with self.wrap_suspend_filament_monitoring():
                 yield self
+        finally:
+            for helper in helpers:
+                helper.suspend_events(False)
+
+
+    @contextlib.contextmanager
+    def wrap_suspend_toolhead_events(self):
+        """
+        Suspend events on the extruder entry and toolhead sensors while a load or unload
+        moves filament across them. The only use of an insert there is bypass autoload,
+        which is never wanted from an edge the operation itself caused.
+
+        Gate sensors are left alone: an edge on those during the operation is the user
+        or a real runout and must still be honoured.
+        """
+        sensors = self.mmu_unit().toolhead_wrapper.sensors
+        helpers = {
+            sensors[name].runout_helper
+            for name in (SENSOR_EXTRUDER_ENTRY, SENSOR_TOOLHEAD) if name in sensors
+        }
+        for helper in helpers:
+            helper.suspend_events(True)
+        try:
+            yield self
         finally:
             for helper in helpers:
                 helper.suspend_events(False)
@@ -3413,7 +3502,13 @@ class MmuController(MmuFilamentMovement):
         new_target_temp = current_temp
         klipper_minimum_temp = extruder.get_heater().min_extrude_temp
         gate_temp = self._gate_temperature(self.gate_selected)
+        filament_temp_known = self.gate_selected >= 0 or (
+            self.gate_selected == TOOL_GATE_BYPASS and bool(self.bypass_filament.get('temperature'))
+        )
+        # With slicer_bypass_tool the slicer's temperature for the bypass comes before its filament's own
+        bypass_temp = self.bypass_slicer_temp() if self.gate_selected == TOOL_GATE_BYPASS else None
         residual_temp = self.mmu_unit().extruder_wrapper.get_filament_temp()
+        restart_hotend_off_timer = False
         self.log_trace(
             f"_ensure_safe_extruder_temperature: "
             f"current_temp={current_temp}, "
@@ -3439,6 +3534,10 @@ class MmuController(MmuFilamentMovement):
             requested_temp = prior['original'] if prior is not None and prior['raised'] else current_target_temp
             if self.is_mmu_paused() and self.psm.paused_extruder in (None, extruder_name):
                 # In a pause we always want to restore the temp we paused at
+                if self.is_mmu_paused_and_locked():
+                    # Nothing else turns this heat off before RESUME or MMU_UNLOCK, so restart the
+                    # pause's heater off timer once heated. Not before: it could fire inside the wait
+                    restart_hotend_off_timer = True
                 if self.psm.paused_extruder_temp is not None:
                     new_target_temp = self.psm.paused_extruder_temp
                     source = "pause"
@@ -3449,12 +3548,12 @@ class MmuController(MmuFilamentMovement):
             elif self.is_printing():
                 if requested_temp < klipper_minimum_temp:
                     # Almost certainly means the initial tool change before slicer has set
-                    if self.gate_selected >= 0:
+                    if bypass_temp:
+                        new_target_temp = bypass_temp
+                        source = "bypass"
+                    elif filament_temp_known:
                         new_target_temp = gate_temp
                         source = "gatemap"
-                    elif self.gate_selected == TOOL_GATE_BYPASS and self.bypass_slicer_temp():
-                        new_target_temp = self.bypass_slicer_temp()
-                        source = "bypass"
                     else:
                         new_target_temp = self.p.default_extruder_temp
                         source = "mmu default"
@@ -3469,12 +3568,12 @@ class MmuController(MmuFilamentMovement):
                     new_target_temp = requested_temp
                     source = "current"
                 else:
-                    if self.gate_selected >= 0:
+                    if bypass_temp:
+                        new_target_temp = bypass_temp
+                        source = "bypass"
+                    elif filament_temp_known:
                         new_target_temp = gate_temp
                         source = "gatemap"
-                    elif self.gate_selected == TOOL_GATE_BYPASS and self.bypass_slicer_temp():
-                        new_target_temp = self.bypass_slicer_temp()
-                        source = "bypass"
                     else:
                         new_target_temp = self.p.default_extruder_temp
                         source = "mmu default"
@@ -3511,12 +3610,19 @@ class MmuController(MmuFilamentMovement):
                 self.log_info("Heating extruder to %s temp (%.1f%sC)" % (source, new_target_temp, UI_DEGREE))
             wait = True # Always wait to warm up
 
-        if new_target_temp > 0:
-            self._set_extruder_temperature(new_target_temp, extruder_name)
+        try:
+            if restart_hotend_off_timer:
+                self.set_hotend_off_timer()
 
-            # Optionally wait until temperature is stable or at minimum safe temp so extruder can move
-            if wait and new_target_temp >= klipper_minimum_temp and abs(new_target_temp - current_temp) > self.p.extruder_temp_variance:
-                self._wait_for_extruder_temperature(new_target_temp, source, extruder_name)
+            if new_target_temp > 0:
+                self._set_extruder_temperature(new_target_temp, extruder_name)
+
+                # Optionally wait until temperature is stable or at minimum safe temp so extruder can move
+                if wait and new_target_temp >= klipper_minimum_temp and abs(new_target_temp - current_temp) > self.p.extruder_temp_variance:
+                    self._wait_for_extruder_temperature(new_target_temp, source, extruder_name)
+        finally:
+            if restart_hotend_off_timer and self.is_mmu_paused_and_locked():
+                self.set_hotend_off_timer(self.p.disable_heater)
 
 
     def _wait_for_extruder_temperature(self, temp, source, extruder_name):
@@ -3531,7 +3637,11 @@ class MmuController(MmuFilamentMovement):
 
 
     def _gate_temperature(self, gate):
-        return self.gate_temperature[gate] if gate >= 0 and self.gate_temperature[gate] > 0 else self.p.default_extruder_temp
+        if gate == TOOL_GATE_BYPASS:
+            temp = self.bypass_filament.get('temperature') or 0
+        else:
+            temp = self.gate_temperature[gate] if gate >= 0 else 0
+        return temp if temp > 0 else self.p.default_extruder_temp
 
 
     # An unset gate map temp is the default temp so say so rather than imply the filament is known
@@ -4036,7 +4146,8 @@ class MmuController(MmuFilamentMovement):
             target_temp = self._gate_temperature(self.gate_selected)
         flush_temp = max([t for t in (target_temp, old_temp, self.bypass_slicer_temp()) if t])
         saved_paused_temp = self.psm.paused_extruder_temp
-        saved_volumes = (self.toolchange_purge_volume, self._slicer_purge_volume, self._material_purge_volume, self._purge_remaining)
+        saved_volumes = (self.toolchange_purge_volume, self._slicer_purge_volume, self._material_purge_volume,
+                         self._purge_residual_length, self._purge_fragment_length)
         if paused:
             self.psm.paused_extruder_temp = flush_temp # Pause-time heating uses it
         else:
@@ -4048,7 +4159,8 @@ class MmuController(MmuFilamentMovement):
                 extruder = self.printer.lookup_object(self.mmu_unit().extruder_name(), None)
                 area = getattr(extruder, 'filament_area', None) or math.pi * (1.75 / 2) ** 2 # The configured filament diameter
                 self.toolchange_purge_volume = length * area
-                self._slicer_purge_volume = self._material_purge_volume = self._purge_remaining = 0.
+                self._slicer_purge_volume = self._material_purge_volume = 0.
+                self._purge_residual_length = self._purge_fragment_length = 0.
                 self.purge_standalone(extruder_only=True)
             else:
                 with self.wrap_action(ACTION_PURGING):
@@ -4056,7 +4168,8 @@ class MmuController(MmuFilamentMovement):
                     self.reset_sync_gear_to_extruder(False, force_grip=True)
                     self.move_filament("Flushing bypass filament", length, motor="extruder", wait=True)
         finally:
-            self.toolchange_purge_volume, self._slicer_purge_volume, self._material_purge_volume, self._purge_remaining = saved_volumes
+            (self.toolchange_purge_volume, self._slicer_purge_volume, self._material_purge_volume,
+             self._purge_residual_length, self._purge_fragment_length) = saved_volumes
             if paused:
                 self.psm.paused_extruder_temp = saved_paused_temp
             else:
@@ -4465,14 +4578,15 @@ class MmuController(MmuFilamentMovement):
                     )
 
             # Determine purge volume for toolchange/load. Valid only during toolchange/load operation
-            self.toolchange_purge_volume, self._slicer_purge_volume, self._material_purge_volume = self._calc_purge_volume(self._last_tool, tool)
+            (self.toolchange_purge_volume, self._slicer_purge_volume, self._material_purge_volume,
+             self._purge_residual_length, self._purge_fragment_length) = self._calc_purge_volume(self._last_tool, tool)
 
             self.load_sequence(purge=purge)
             self._restore_tool_override(self.tool_selected) # Restore M220 and M221 overrides
 
         finally:
             self.toolchange_purge_volume = self._slicer_purge_volume = self._material_purge_volume = 0.
-            self._purge_remaining = 0.
+            self._purge_residual_length = self._purge_fragment_length = 0.
 
 
     def _select_and_load_bypass(self, purge=None):
@@ -4480,15 +4594,11 @@ class MmuController(MmuFilamentMovement):
         try:
             self.log_debug('Loading bypass...')
             self.select_bypass()
-            self.toolchange_purge_volume, self._slicer_purge_volume, self._material_purge_volume = self._calc_purge_volume(self._last_tool, TOOL_GATE_BYPASS)
-            self.load_sequence(bowden_move=0., extruder_only=True, purge=purge) # Refuses unless the entry sensor sees fed filament
+            self._load_extruder_only(purge) # Refuses unless the entry sensor sees fed filament
         except (MmuError, self.printer.command_error):
             if self.bypass_tool() >= 0:
-                self.set_filament_pos_state(self.failed_bypass_load_pos(), silent=True) # Never "unknown": a bypass is loaded or it is not
+                self._recover_failed_bypass_load()
             raise
-        finally:
-            self.toolchange_purge_volume = self._slicer_purge_volume = self._material_purge_volume = 0.
-            self._purge_remaining = 0.
 
 
     def _unload_bypass(self, form_tip=None):
@@ -4515,14 +4625,14 @@ class MmuController(MmuFilamentMovement):
         the material recorded for the filament in its extruder
 
           Rtn:
-            Tuple (total purge volume, slicer portion of volume, material change portion of volume)
+            Tuple (total purge volume, slicer portion of volume, material change portion of volume,
+                   toolhead residual length, cut fragment length)
 
           TODO FIXME: This is no longer correct if switching between toolheads because
                       color in previous toolhead is not the last slicer color
         """
         bypass = to_tool == TOOL_GATE_BYPASS
 
-        fil_diameter = 1.75
         svolume = 0.
 
         # With slicer_bypass_tool the slicer's matrix has a row and column for the bypass tool
@@ -4536,7 +4646,8 @@ class MmuController(MmuFilamentMovement):
             else:
                 # Assume worse case because we don't know from_tool
                 svolume = max(row[slicer_to] for row in slicer_purge_volumes)
-                    
+            svolume *= self.p.purge_volume_multiplier
+
         # Always add volume of residual filament (cut fragment and bit always left in the hotend)
         if bypass:
             to_unit = self.mmu_unit()
@@ -4546,8 +4657,11 @@ class MmuController(MmuFilamentMovement):
             to_gate = self.ttg_map[to_tool] if to_tool >= 0 else self.gate_selected
             to_unit = self.mmu_unit(gate=to_gate)
             to_material = self.gate_material[to_gate] if to_gate >= 0 else ''
-        remaining = to_unit.extruder_wrapper.get_status(0)['extruder_filament_remaining']
-        self._purge_remaining = remaining # The load takes up the fragment before the purge reports it
+        wrapper = to_unit.extruder_wrapper
+        remaining = wrapper.get_status(0)['extruder_filament_remaining']
+        fragment = wrapper.filament_cut_fragment
+        extruder = self.printer.lookup_object(wrapper.extruder_name(), None)
+        filament_area = getattr(extruder, 'filament_area', None) or math.pi * (1.75 / 2) ** 2
 
         # Extra volume to flush out a different material
         if from_material is None:
@@ -4556,10 +4670,57 @@ class MmuController(MmuFilamentMovement):
         if self.gate_maps.is_material_change(from_material, to_material):
             mvolume = self.p.purge_material_change_volume
 
-        total = svolume + mvolume + math.pi * ((fil_diameter / 2) ** 2) * remaining
+        total = svolume + mvolume + filament_area * remaining
         total = max(total, self.p.purge_change_min_volume)
 
-        return total, svolume, mvolume
+        return total, svolume, mvolume, remaining - fragment, fragment
+
+
+    def _record_residual_filament(self):
+        """
+        Record what the bypass filament leaves in the nozzle, where known, so the next load can purge for it.
+        A gate's is recorded when it loads. Not unless the last load's purge is known to have completed:
+        what was there before may still be in the nozzle
+        """
+        filament = self.active_filament
+        wrapper = self.mmu_unit().extruder_wrapper
+        if self.gate_selected != TOOL_GATE_BYPASS or not wrapper.load_purged:
+            return
+        if filament.get('material'):
+            wrapper.set_filament_material(filament['material'])
+        if filament.get('color'):
+            wrapper.set_filament_color(filament['color'])
+        temp = filament.get('temperature') or 0
+        if temp > 0 and not wrapper.get_filament_temp():
+            wrapper.set_filament_temp(temp)
+
+
+    def _load_extruder_only(self, purge):
+        """
+        Load just the extruder, as for the bypass. The filament pushes out what the last one
+        left in the extruder, as a full load's does
+        """
+        try:
+            (self.toolchange_purge_volume, self._slicer_purge_volume, self._material_purge_volume,
+             self._purge_residual_length, self._purge_fragment_length) = self._calc_purge_volume(self._last_tool, self.tool_selected)
+            self.load_sequence(bowden_move=0., extruder_only=True, purge=purge)
+        finally:
+            self.toolchange_purge_volume = self._slicer_purge_volume = self._material_purge_volume = 0.
+            self._purge_residual_length = self._purge_fragment_length = 0.
+
+
+    def _recover_failed_bypass_load(self):
+        """
+        Only a toolhead sensor can say whether a failed bypass load got the filament in. With
+        slicer_bypass_tool a bypass is loaded or it is not, so it is never "unknown"
+        """
+        if self.bypass_tool() >= 0:
+            self.set_filament_pos_state(self.failed_bypass_load_pos(), silent=True)
+            return
+        if self.gate_selected != TOOL_GATE_BYPASS or self.sensor_manager.check_sensor(SENSOR_TOOLHEAD) is None:
+            self.set_filament_pos_state(FILAMENT_POS_UNKNOWN)
+        else:
+            self.recover_filament_pos()
 
 
     # Primary method to unload current tool but retain selection
@@ -4593,13 +4754,13 @@ class MmuController(MmuFilamentMovement):
 
 
     def _unit_owns_selection(self, mmu_unit, gate):
-        """Whether a real gate or the active unit's bypass belongs to mmu_unit."""
+        """Whether a real gate or an integrated bypass belongs to mmu_unit."""
         if mmu_unit.owns_gate(gate):
             return True
         if gate == TOOL_GATE_BYPASS:
-            # Bypass is a machine-wide sentinel. unit_selected supplies its otherwise
-            # missing ownership; manages_gate() cannot distinguish multiple bypass units.
-            return mmu_unit is self.mmu_unit(gate)
+            # Only an owned bypass is a selector position. A standalone one borrows
+            # the first unit's extruder and sensors but is independent of every selector.
+            return mmu_unit is self.mmu_machine.unit_with_bypass
         return False
 
 
@@ -4656,7 +4817,9 @@ class MmuController(MmuFilamentMovement):
         # Keep homing outside the selection error handler. home_unit() preserves the owning
         # gate when an unload fails and invalidates it itself when selector homing fails; the
         # blanket unselect below would otherwise erase the recovery identity in the first case.
-        if gate != self.gate_selected and not selector.is_homed and not mmu_unit.selector_held:
+        # A standalone bypass is no selector position, so it needs no unit homed
+        standalone_bypass = gate == TOOL_GATE_BYPASS and self.mmu_machine.unit_with_bypass is None
+        if gate != self.gate_selected and not selector.is_homed and not mmu_unit.selector_held and not standalone_bypass:
             self.log_info(f"MMU selector for gate {gate} not homed, will home before continuing")
             self.home_unit(mmu_unit, reselect=False)
 
@@ -4709,6 +4872,36 @@ class MmuController(MmuFilamentMovement):
         self._set_tool_selected(TOOL_GATE_BYPASS)
         self.set_filament_direction(DIRECTION_LOAD)
         self.log_info("Bypass enabled")
+
+
+    def unselect_bypass_before_calibration(self):
+        """
+        Calibrating or resetting a bypass position can change which unit owns the bypass, and
+        with it the extruder and sensors a selected bypass uses. Drop the selection first.
+        Returns whether it was dropped, for reselect_bypass_after_calibration()
+        """
+        owner_by_position = not any(unit.show_bypass for unit in self.mmu_machine.units)
+        if self.gate_selected != TOOL_GATE_BYPASS or not owner_by_position:
+            return False
+        self._set_gate_selected(TOOL_GATE_UNKNOWN)
+        return True
+
+
+    def reselect_bypass_after_calibration(self):
+        """
+        Select the bypass again on the unit that now owns it, unless calibration left a gate selected
+        """
+        if self.gate_selected != TOOL_GATE_UNKNOWN:
+            return
+        owner = self.mmu_machine.unit_with_bypass
+        if owner is not None and not owner.calibrator.check_calibrated(CALIBRATED_SELECTOR):
+            self.log_info("Bypass is no longer selected. Use MMU_SELECT_BYPASS once the selector on %s is calibrated" % owner.name)
+            return
+        try:
+            with self.wrap_sync_gear_to_extruder():
+                self.select_bypass()
+        except MmuError as ee:
+            self.handle_mmu_error(ee)
 
 
     def _set_tool_selected(self, tool):
@@ -5575,6 +5768,7 @@ class MmuWrapperResumeCommand(BaseCommand):
             # (a bypass is only LOADED by a load sequence or a person: its sensor can't show the nozzle was reached)
             if (
                 self.mmu.sensor_manager.check_sensor(SENSOR_TOOLHEAD) is True
+                and not self.mmu._fragment_covers_toolhead_sensor()
                 and not (self.mmu.bypass_tool() >= 0 and self.mmu.gate_selected == TOOL_GATE_BYPASS)
             ):
                 self.mmu.set_filament_pos_state(FILAMENT_POS_LOADED, silent=True)

@@ -30,6 +30,7 @@ Web app:   replay -> animated steps (live)   |   load a saved JSONL (offline)
 - It reads once more 0.25 s after the last event (never in the middle of a move). This catches values that settle late, such as the selector grip.
 - It reads after every `SET_GCODE_VARIABLE`, so a macro variable it holds is recorded where it changes.
 - It reads when the outermost MMU command ends, so a command that changes state without an event (a saved calibration, a sensor switched off, the MMU enabled) is recorded as it finishes. This read also compares the tunable parameters, which no other read does.
+- A move already under way when the capture starts has no start record, so its outcome is not recorded either: only the state it leaves.
 - It keeps only records its consumers have not acknowledged. A 256-record cap bounds a consumer that stops acknowledging.
 
 **Delivery.**
@@ -230,6 +231,11 @@ path of a park, a tip cut against its pin, a purge and a wipe.
   `_MMU_CUT_TIP_VARS`, `_BLOBIFIER_VARS` and `_MMU_PARK` where those macros exist.
   `_MMU_PARK` holds the parking variables of the macro named by `park_macro` when that
   replaces it.
+- `macros` also holds, under the tip-forming macro named by `form_tip_macro` and its `_VARS`
+  macro, the dimensions a client draws the tip from, each only where the macro defines it:
+  `blade_pos`, `cutter_before_extruder`, `retract_length`, `pushback_length`, `rip_length`,
+  `cooling_tube_position` and `cooling_tube_length`. `SET_GCODE_VARIABLE` on one of them is a
+  `state_delta`, as it is for the position variables.
 
 ### Bypass
 
@@ -240,6 +246,11 @@ The bypass is gate and tool `-2`; its loads and unloads are extruder-only moves 
 - `printer.mmu.bypass_filament`: what is known of the filament in the bypass (`filament_name`, `material`, `vendor`,
   `color`, `td`, `spool_id`, `temperature`), empty when nothing is. Setting or clearing it is recorded as a
   `state_delta` where it happens.
+
+### Toolhead name
+
+- `printer.mmu_machine.units.<unit>.toolhead`: the `name` of the unit's `[mmu_toolhead]` and its `display_name`, the
+  toolhead selected in menuconfig, empty when none is.
 
 ### TD-1 scanner
 
@@ -297,7 +308,8 @@ emits `_MMU_SEND_TELEMETRY EVENT="cut" CUTTER="mmu"` before each closing of the 
 `EVENT="release"` after it, once per cut attempt. These records have `cutter: mmu` and no
 blade position. When a post-unload cutter is
 configured the baseline holds `mmu_machine.mmu_cutter.blade_pos`, the signed distance from the
-gate homing endstop to the blade (positive toward the toolhead); otherwise `mmu_cutter` is null. The cutter's
+gate homing endstop to the blade (positive toward the toolhead), and `mmu_machine.mmu_cutter.cut_length`, the
+length fed past the blade to be cut off; otherwise `mmu_cutter` is null. The cutter's
 `_MMU_SERVO_CUTTER_VARS` are then listed in `macros`, as the tip-forming macro's variables are.
 
 Happy Hare emits structured records directly in `move_filament()`, after
@@ -385,7 +397,8 @@ separate notification. The persisted per-extruder `retracted_length` is part of 
 changes arrive as `state_delta` records, as do changes to the extruder heater's `target_temperature`
 (with the next event; a heater change is not an event of its own). Extrusion totals remain cumulative across releases. Startup snapshots include `filament` context with the
 configured residual, persisted per-extruder fragment length and retained color,
-the selected gate color and persisted `retracted_length`. Missing sensors supply no positional evidence.
+the selected gate color and persisted `retracted_length`. Each unit's `extruder` also carries Klipper's
+`nozzle_diameter`, `null` where the extruder has none. Missing sensors supply no positional evidence.
 
 State records share the same versioned stream and sequence numbers:
 

@@ -38,7 +38,7 @@ if MMU_TYPE_QIDI_BOX_1_0
       while the Plus4 uses a filament motion sensor (read here as an encoder).
 
     config CHOICE_QIDI_BOX_HUB_BUFFER
-      bool "Filament buffer (Q2/Max4)"
+      bool "Filament buffer [[DIM]]/ Q2, Max4[[/DIM]]"
       help
         Q2/Max4 hub with a filament buffer tension switch on PB0.
       select MMU_HAS_SYNC_FEEDBACK_BUFFER
@@ -47,7 +47,7 @@ if MMU_TYPE_QIDI_BOX_1_0
       select UNSELECT_MMU_HAS_SENSOR_BUFFER_PROPORTIONAL if !MMU_SHARED_SYNC_FEEDBACK_BUFFER
 
     config CHOICE_QIDI_BOX_HUB_MOTION_SENSOR
-      bool "Filament motion sensor (Plus4)"
+      bool "Filament motion sensor [[DIM]]/ Plus4[[/DIM]]"
       help
         Plus4 hub with a filament motion sensor on PB0, used here as an
         encoder instead of a buffer.
@@ -110,10 +110,10 @@ if MMU_TYPE_QIDI_BOX_1_0
 
 
   # The Plus4 feeds the toolhead from its rear spool holder too, and the Box has no gate
-  # for it, so show that path as this unit's bypass
+  # for it, so show that path as the Box's bypass. Only one unit may own it: the first
   config PARAM_HAS_BYPASS
-    default 1 if TOOLHEAD_TYPE_QIDI_PLUS4
-    default 1 if MULTI_UNIT && "$(printer_toolhead_qidi_plus4)" = "y"
+    default 1 if TOOLHEAD_TYPE_QIDI_PLUS4 && UNIT_INDEX = 0
+    default 1 if MULTI_UNIT && "$(printer_toolhead_qidi_plus4)" = "y" && UNIT_INDEX = 0
 
   source "Kconfig.capabilities"
 

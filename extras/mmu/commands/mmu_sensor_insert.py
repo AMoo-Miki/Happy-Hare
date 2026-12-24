@@ -67,14 +67,12 @@ class MmuSensorInsertCommand(BaseCommand):
         try:
             with mmu.wrap_sync_gear_to_extruder():
 
-                # Reject stale or bounced insert callbacks.
+                # Insert callbacks are queued behind any running command, so the
+                # filament may have gone again by the time this one is delivered.
+                queued = mmu.sensor_manager.event_was_queued(eventtime)
                 sensor_state = mmu.sensor_manager.check_event_sensor(raw_sensor, gate, eventtime=eventtime)
                 if sensor_state is not True:
-                    state = "no longer detects filament" if sensor_state is False else "cannot be read"
-                    mmu.log_assertion(
-                        "Insert handler suspects sensor malfunction on %s (%s). Ignored"
-                        % (raw_sensor, state)
-                    )
+                    mmu.sensor_manager.log_ignored_event("Insert", raw_sensor, queued, sensor_state)
                     return
 
                 if sensor.startswith(SENSOR_ENTRY_PREFIX) and gate is not None:
@@ -95,6 +93,8 @@ class MmuSensorInsertCommand(BaseCommand):
                 elif sensor == SENSOR_EXTRUDER_ENTRY:
                     if mmu.gate_selected != TOOL_GATE_BYPASS:
                         msg = "bypass not selected"
+                    elif mmu.sensor_manager.resolve_sensor(raw_sensor)[1] is not mmu.sensor_manager.get_sensor_obj(SENSOR_EXTRUDER_ENTRY):
+                        msg = "the sensor is not on the bypass toolhead"
                     elif mmu.is_printing():
                         msg = "actively printing"  # Should not get here!
                     elif mmu.filament_pos != FILAMENT_POS_UNLOADED:
@@ -111,11 +111,11 @@ class MmuSensorInsertCommand(BaseCommand):
                         mmu.log_debug("Autoloading extruder")
                         with mmu.wrap_suspend_filament_monitoring():
                             mmu._note_toolchange("> Bypass")
-                            mmu.load_sequence(
-                                bowden_move=0.,
-                                extruder_only=True,
-                                purge=PURGE_NONE
-                            )
+                            try:
+                                mmu._load_extruder_only(PURGE_STANDALONE)
+                            except MmuError:
+                                mmu._recover_failed_bypass_load()
+                                raise
                         return
 
                     if mmu.bypass_tool() >= 0 and mmu.gate_selected == TOOL_GATE_BYPASS:

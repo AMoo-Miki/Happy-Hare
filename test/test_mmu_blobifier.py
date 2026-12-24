@@ -144,6 +144,88 @@ class TestPark(BlobifierSessionMixin, unittest.TestCase):
         self.assertNotIn(self.bl['tray_top'], [z for _, _, z in moves])
 
 
+class TestPurgePressureAdvance(BlobifierSessionMixin, unittest.TestCase):
+    """BLOBIFIER runs for real; it only touches pressure advance when it is not already 0"""
+
+    PROFILE = _installed('boxturtle_blobifier_pa')
+
+    def setUp(self):
+        super().setUp()
+        self.hh.printer.harness_macro_effects['BLOBIFIER'] = (
+            lambda macro, gcmd: macro.run_body(gcmd))
+        self.set_initialized(1)
+        fan = type('Fan', (), {'get_status': lambda self, eventtime=None: {'speed': 0.}})()
+        self.hh.printer.add_object('fan', fan)
+        self.hh.heat_extruder(220)
+        self.hh.run_gcode("G90\nG1 X150 Y150 Z20")
+
+    def purge(self):
+        first = len(self.hh.console)
+        self.hh.run_gcode("BLOBIFIER PURGE_LENGTH=10")
+        return [m for m in self.hh.console[first:] if 'PA to' in m]
+
+    def test_leaves_pa_alone_when_already_zero(self):
+        self.assertEqual(self.purge(), [])
+
+    def test_zeroes_and_restores_pa_when_set(self):
+        self.hh.run_gcode('SET_PRESSURE_ADVANCE ADVANCE=0.05')
+        self.assertEqual(len(self.purge()), 2)
+        pa = self.hh.printer.lookup_object('extruder').get_status(0)['pressure_advance']
+        self.assertEqual(pa, 0.05)
+
+
+class TestPurgeLength(BlobifierSessionMixin, unittest.TestCase):
+    """BLOBIFIER runs for real and purges the volume Happy Hare calculated"""
+
+    PROFILE = _installed('boxturtle_blobifier_length')
+
+    def setUp(self):
+        super().setUp()
+        effects = self.hh.printer.harness_macro_effects
+        effects['BLOBIFIER'] = lambda macro, gcmd: macro.run_body(gcmd)
+        effects['__BLOBIFIER_EXTRUDER_MOVE'] = lambda macro, gcmd: macro.run_body(gcmd)
+        self.set_initialized(1)
+        fan = type('Fan', (), {'get_status': lambda self, eventtime=None: {'speed': 0.}})()
+        self.hh.printer.add_object('fan', fan)
+        self.toolhead = self.hh.printer.lookup_object('toolhead')
+        self.minimum = self.hh.printer.lookup_object('gcode_macro _BLOBIFIER_VARS').variables['purge_length_minimum']
+        self.hh.place_filament(0, position=-40.)
+        self.hh.run_gcode('MMU_PRELOAD GATE=0')
+        self.hh.heat_extruder(220)
+        self.hh.run_gcode('MMU_TEST_CONFIG purge_macro=""')
+        self.hh.run_gcode('MMU_CHANGE_TOOL TOOL=0')
+        self.hh.run_gcode('MMU_TEST_CONFIG purge_macro=BLOBIFIER')
+        self.hh.run_gcode("G90\nG1 X150 Y150 Z20")
+        self.assertEqual(self.hh.errors, [])
+
+    def purged(self, command):
+        before = self.toolhead.get_position()[3]
+        first = len(self.hh.console)
+        self.hh.run_gcode(command)
+        self.assertEqual(self.hh.errors, [])
+        report = [m for m in self.hh.console[first:] if m.startswith('BLOBIFIER: Purg')]
+        self.assertEqual(len(report), 2)
+        self.assertEqual(report[1], report[0].split(',')[0].replace('Purging', 'Purged'))
+        return self.toolhead.get_position()[3] - before, report[0]
+
+    def test_purges_the_volume_happy_hare_calculated(self):
+        self.hh.run_gcode('MMU_TEST_CONFIG purge_change_min_volume=200')
+        length, report = self.purged('MMU_TEST_PURGE')
+        expected = 200 / (0.875 ** 2 * 3.1415)
+        self.assertAlmostEqual(length, expected, places=3)
+        self.assertEqual(report, 'BLOBIFIER: Purging %.1fmm of filament (200.0mm\u00b3)' % expected)
+
+    def test_purge_length_parameter_overrides(self):
+        length, report = self.purged('BLOBIFIER PURGE_LENGTH=45.5')
+        self.assertAlmostEqual(length, 45.5, places=3)
+        self.assertTrue(report.endswith(', from PURGE_LENGTH'), report)
+
+    def test_direct_call_purges_the_minimum(self):
+        length, report = self.purged('BLOBIFIER')
+        self.assertAlmostEqual(length, self.minimum, places=3)
+        self.assertTrue(report.endswith(', raised to purge_length_minimum'), report)
+
+
 class TestNotInstalled(unittest.TestCase):
 
     def _boot(self, name, purge_macro):
@@ -257,24 +339,6 @@ class TestPurgeTemperature(BlobifierSessionMixin, unittest.TestCase):
     def test_restores_target_after_raising_for_purge(self):
         self.assertEqual(self.purge(self.purge_temp - 10), self.purge_temp - 10)
         self.assertEqual(self.waits, [self.purge_temp])
-
-    def purged_length(self, remaining):
-        # During a toolchange the load has already taken up the cut fragment; what the purge covers is
-        # what Happy Hare's volume calculation recorded
-        self.hh.mmu._purge_remaining = remaining
-        console = self.hh.printer.lookup_object('gcode').console
-        start = len(console)
-        self.hh.run_gcode("BLOBIFIER")
-        # The purge is split into blobs: 'BLOBIFIER: Blob i of n (Xmm)'
-        blobs = [re.match(r'BLOBIFIER: Blob \d+ of \d+ \(([\d.]+)mm\)', m) for m in console[start:]]
-        blobs = [float(b.group(1)) for b in blobs if b]
-        self.assertTrue(blobs, console[start:])
-        return round(sum(blobs))
-
-    def test_purge_covers_the_cut_fragment_the_load_took_up(self):
-        self.bl.variables = dict(self.bl.variables, include_extruder_residual=True, purge_length=200.)
-        self.heater.target_temp = self.heater.smoothed_temp = self.purge_temp
-        self.assertEqual(self.purged_length(64.) - self.purged_length(2.), 62)
 
     def test_leaves_hotter_target_alone(self):
         self.assertEqual(self.purge(self.purge_temp + 10), self.purge_temp + 10)
